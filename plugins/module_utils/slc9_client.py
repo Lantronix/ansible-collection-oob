@@ -1,7 +1,12 @@
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
+import json
+import re
+import ssl
 import time
+
+import socket
 
 try:
     import requests
@@ -10,7 +15,58 @@ except ImportError:
     HAS_REQUESTS = False
     requests = None
 
-from ansible_collections.lantronix.oob.plugins.module_utils.common import api_error_message, AnsibleLantronixError, AnsibleLantronixServerError
+from ansible_collections.lantronix.oob.plugins.module_utils.common import (
+    AnsibleLantronixError,
+    AnsibleLantronixNotFoundError,
+    raise_for_http_error,
+)
+
+# Lines current SLC firmware accepts in a POST /config/batch. Firmware that
+# enforces this list rejects the whole batch when any line falls outside it.
+BATCH_ALLOWED_PATTERNS = (
+    r"^set\s+",
+    r"^admin\s+banner\s+",
+    r"^admin\s+events\s+",
+    r"^admin\s+ftp\s+",
+    r"^admin\s+site\s+",
+    r"^admin\s+system\s+",
+    r"^admin\s+web\s+",
+    r"^connect\s+global\s+",
+)
+
+
+def batch_unsupported_lines(commands):
+    """Return the non-blank lines that firmware enforcing the batch allowlist rejects."""
+    bad = []
+    for line in commands:
+        cmd = line.strip()
+        if cmd and not any(re.match(p, cmd, re.IGNORECASE) for p in BATCH_ALLOWED_PATTERNS):
+            bad.append(cmd)
+    return bad
+
+
+def parse_network_port_states(commands):
+    """Parse 'set network port N state ...' lines from a /config/commands export.
+
+    Returns {N: {"source": "dhcp"|"bootp"|"static"|"disable", "ipv4_address", "netmask"}}.
+    The address and mask are present only for static ports.
+    """
+    ports = {}
+    for line in commands:
+        words = line.split()
+        if len(words) < 6 or words[:3] != ["set", "network", "port"] or words[4] != "state":
+            continue
+        try:
+            port = int(words[3])
+        except ValueError:
+            continue
+        entry = {"source": words[5], "ipv4_address": "", "netmask": ""}
+        rest = words[6:]
+        for key, field in (("ipaddr", "ipv4_address"), ("mask", "netmask")):
+            if key in rest and rest.index(key) + 1 < len(rest):
+                entry[field] = rest[rest.index(key) + 1]
+        ports[port] = entry
+    return ports
 
 
 class SLC9Client:
@@ -40,9 +96,7 @@ class SLC9Client:
             resp.raise_for_status()
             return resp.json()
         except requests.HTTPError as exc:
-            if exc.response is not None and exc.response.status_code >= 500:
-                raise AnsibleLantronixServerError(api_error_message(exc))
-            raise AnsibleLantronixError(api_error_message(exc))
+            raise_for_http_error(exc)
         except ValueError as exc:
             raise AnsibleLantronixError(
                 "Invalid JSON from {0} (HTTP {1}): {2}, body: {3!r}".format(
@@ -57,7 +111,7 @@ class SLC9Client:
             resp.raise_for_status()
             return resp.json() if resp.content else {}
         except requests.HTTPError as exc:
-            raise AnsibleLantronixError(api_error_message(exc))
+            raise_for_http_error(exc)
 
     def _put(self, path, data=None):
         try:
@@ -66,7 +120,7 @@ class SLC9Client:
             resp.raise_for_status()
             return resp.json() if resp.content else {}
         except requests.HTTPError as exc:
-            raise AnsibleLantronixError(api_error_message(exc))
+            raise_for_http_error(exc)
 
     def _patch(self, path, data=None):
         try:
@@ -75,7 +129,7 @@ class SLC9Client:
             resp.raise_for_status()
             return resp.json() if resp.content else {}
         except requests.HTTPError as exc:
-            raise AnsibleLantronixError(api_error_message(exc))
+            raise_for_http_error(exc)
 
     # --- System ---
 
@@ -125,7 +179,7 @@ class SLC9Client:
                 raise AnsibleLantronixError(msg)
             return body
         except requests.HTTPError as exc:
-            raise AnsibleLantronixError(api_error_message(exc))
+            raise_for_http_error(exc)
         except (requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout):
             time.sleep(2)
             return self.get_system_identity()
@@ -169,8 +223,15 @@ class SLC9Client:
     # --- Firmware ---
 
     def get_firmware_status(self):
-        """GET /firmware/status -- current/alternate boot bank versions and last update result."""
-        return self._get("/firmware/status")
+        """Current and alternate boot bank versions and the last update result.
+
+        Reads GET /firmware/version. Builds before the endpoint took that name
+        served it as /firmware/status, so a 404 falls back to the old path.
+        """
+        try:
+            return self._get("/firmware/version")
+        except AnsibleLantronixNotFoundError:
+            return self._get("/firmware/status")
 
     def get_firmware_update_status(self):
         """GET /firmware/update_status -- ongoing update progress."""
@@ -208,69 +269,133 @@ class SLC9Client:
         """
         return self._post("/config/save", {"config_record": config_record or []})
 
+    def _post_one_record(self, path, payload, timeout):
+        """POST with the request line, headers and body in a single write.
+
+        The SLC web server hands the request body to the batch handler from the
+        first TLS record only. A client that writes headers and body separately
+        (requests, and http.client on current Python) leaves the handler on some
+        firmware waiting for the rest of the body until the request times out.
+        The httpapi plugin's login uses the same single-write approach.
+
+        Returns (HTTP status, response text).
+        """
+        host, _sep, port = self.host.partition(":")
+        port = int(port) if port else 443
+        if self.session.verify:
+            ctx = ssl.create_default_context()
+        else:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        request = (
+            "POST {0}{1} HTTP/1.1\r\n"
+            "Host: {2}\r\n"
+            "Content-Type: application/json\r\n"
+            "X-auth-token: {3}\r\n"
+            "Content-Length: {4}\r\n"
+            "Connection: close\r\n\r\n"
+        ).format(self.BASE_PATH, path, self.host,
+                 self.session.headers.get("X-auth-token", ""), len(body)).encode("utf-8") + body
+        raw = socket.create_connection((host, port), timeout=timeout)
+        try:
+            tls = ctx.wrap_socket(raw, server_hostname=host)
+            try:
+                tls.sendall(request)
+                chunks = []
+                while True:
+                    chunk = tls.recv(65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+            finally:
+                tls.close()
+        finally:
+            raw.close()
+        # CGI output can end its headers with a bare LF, so split on the first blank line.
+        pieces = re.split(b"\r?\n\r?\n", b"".join(chunks), maxsplit=1)
+        head = pieces[0]
+        text = pieces[1] if len(pieces) > 1 else b""
+        status_line = head.splitlines()[0].decode("iso-8859-1") if head else ""
+        parts = status_line.split(" ")
+        if len(parts) < 2 or not parts[1].isdigit():
+            raise AnsibleLantronixError("Malformed HTTP response from /config/batch: {0!r}".format(status_line[:80]))
+        return int(parts[1]), text.decode("utf-8", "replace")
+
     def post_config_batch(self, commands):
         """POST /config/batch -- execute a list of CLI config commands.
 
         The API schema (R17+) requires commands as a newline-separated string,
         not a JSON array. R20 silently accepted arrays; R21 returns INVALID_JSON
-        for arrays.
+        for arrays. The request goes out in one write (see _post_one_record).
 
-        R21 may close the HTTP connection after applying certain commands (e.g.
-        port name changes that trigger a web server restart). That is expected
-        and not itself an error, but a dropped connection is also what a genuine
-        timeout or failed command looks like. To tell the two apart we re-fetch
-        the running config via get_config_commands() and check whether the
-        submitted command lines are present in it. This is a best-effort line
-        membership check -- some command types may not echo back verbatim in
-        "show running-config" style output, so a false negative (raising when
-        the command did apply) is possible for those. It will not silently
-        report success when a command demonstrably never applied, which is the
-        failure mode this guards against.
+        Some commands restart a device service and close the HTTP connection
+        (e.g. port name changes, or a mode change on the interface in use). That
+        is expected and not itself an error, but a dropped connection is also
+        what a genuine timeout or failed command looks like. To tell the two
+        apart we re-fetch the running config via get_config_commands() and check
+        whether the submitted command lines are present in it. This is a
+        best-effort line membership check -- some command types may not echo
+        back verbatim in the export, so a false negative (raising when the
+        command did apply) is possible for those. It will not silently report
+        success when a command demonstrably never applied.
 
         Also detect body-embedded errors (HTTP 200 with status >= 400 in the
-        body), which R21 uses for validation failures.
+        body), which the firmware uses for validation failures.
         """
         command_list = commands if isinstance(commands, list) else commands.splitlines()
         body = "\n".join(command_list)
         try:
-            resp = self.session.post(
-                self._url("/config/batch"),
-                json={"commands": body},
-                timeout=60,
-            )
-            resp.raise_for_status()
-            result = resp.json() if resp.content else {}
-            if isinstance(result, dict) and int(result.get("status", 200)) >= 400:
-                msg = result.get("message") or result.get("error") or "API error"
-                if isinstance(msg, list):
-                    msg = "; ".join(str(m) for m in msg)
-                raise AnsibleLantronixError(msg)
-            return result
-        except requests.HTTPError as exc:
-            raise AnsibleLantronixError(api_error_message(exc))
-        except (requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout):
-            time.sleep(5)
-            raw = self.get_config_commands().get("commands", "")
-            current_lines = raw.splitlines() if isinstance(raw, str) else list(raw)
-            missing = [c for c in command_list if c.strip() and c.strip() not in current_lines]
-            if missing:
-                raise AnsibleLantronixError(
-                    "Connection dropped while applying batch commands and the following "
-                    "could not be confirmed in the running configuration: {0}. This may mean "
-                    "they failed to apply, or the device does not echo them verbatim in "
-                    "show-running-config output. Verify manually with action=get.".format(
-                        "; ".join(missing)
-                    )
+            status, text = self._post_one_record("/config/batch", {"commands": body}, timeout=90)
+        except OSError:
+            return self._confirm_after_drop(command_list)
+        try:
+            result = json.loads(text) if text.strip() else {}
+        except ValueError:
+            raise AnsibleLantronixError(
+                "Invalid JSON from /config/batch (HTTP {0}): {1!r}".format(status, text[:200]))
+        code = status
+        if isinstance(result, dict):
+            try:
+                code = max(status, int(result.get("status", status)))
+            except (TypeError, ValueError):
+                code = status
+        if code >= 400:
+            if isinstance(result, dict):
+                msg = result.get("message") or result.get("error") or "HTTP {0}".format(code)
+            else:
+                msg = text[:200]
+            if isinstance(msg, list):
+                msg = "; ".join(str(m) for m in msg)
+            if code == 404:
+                raise AnsibleLantronixNotFoundError(msg)
+            raise AnsibleLantronixError(msg)
+        return result
+
+    def _confirm_after_drop(self, command_list):
+        time.sleep(5)
+        raw = self.get_config_commands().get("commands", "")
+        current_lines = raw.splitlines() if isinstance(raw, str) else list(raw)
+        missing = [c for c in command_list if c.strip() and c.strip() not in current_lines]
+        if missing:
+            raise AnsibleLantronixError(
+                "Connection dropped while applying batch commands and the following "
+                "could not be confirmed in the running configuration: {0}. This may mean "
+                "they failed to apply, or the device does not echo them verbatim in "
+                "show-running-config output. Verify manually with action=get.".format(
+                    "; ".join(missing)
                 )
-            return {
-                "status": 200,
-                "code": "SUCCESS",
-                "message": [
-                    "Connection dropped after applying commands (likely a device service "
-                    "restart); verified all submitted commands are present in the running "
-                    "configuration."
-                ],
-            }
+            )
+        return {
+            "status": 200,
+            "code": "SUCCESS",
+            "message": [
+                "Connection dropped after applying commands (likely a device service "
+                "restart); verified all submitted commands are present in the running "
+                "configuration."
+            ],
+        }
 
     def factory_reset(self):
         """POST /config/factory_reset -- reset device to factory defaults."""

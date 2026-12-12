@@ -198,3 +198,26 @@ def test_bulk_check_mode_reports_without_writing():
     assert kwargs["changed"] is True
     assert [u["username"] for u in kwargs["users"]] == ["contractor"]
     client.set_users_enabled.assert_not_called()
+
+
+def test_create_not_served_fails_with_invite_instruction():
+    from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixNotFoundError
+    with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_users.AnsibleModule") as mock_mod:
+        with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_users.Connection") as mock_conn_cls:
+            with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_users.PercepxionClient") as mock_cls2:
+                inst = MagicMock()
+                inst.search_users.return_value = EXISTING_USERS
+                inst.create_user.side_effect = AnsibleLantronixNotFoundError("Not Found")
+                mock_cls2.return_value = inst
+                mock_conn_cls.return_value.get_option.side_effect = {"host": "api.percepxion.ai", "validate_certs": False}.get
+                mm = MagicMock()
+                mm.params = _params(username="newbie", state="present")
+                mm.check_mode = False
+                mm.exit_json.side_effect = SystemExit
+                mm.fail_json.side_effect = SystemExit
+                mock_mod.return_value = mm
+                try:
+                    percepxion_users.main()
+                except SystemExit:
+                    pass
+    assert "Invite 'newbie'" in mm.fail_json.call_args[1]["msg"]

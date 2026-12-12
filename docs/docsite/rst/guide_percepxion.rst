@@ -15,7 +15,7 @@ Connection Setup
 
 Percepxion modules use the ``ansible.netcommon.httpapi`` connection with the
 ``lantronix.oob.percepxion`` network OS plugin. The API host is
-``api.consoleflow.com`` for the Percepxion SaaS platform. Configure your
+``api.percepxion.ai`` for the Percepxion SaaS platform. Configure your
 inventory:
 
 .. code-block:: yaml
@@ -23,7 +23,7 @@ inventory:
    percepxion:
      hosts:
        percepxion_platform:
-         ansible_host: api.consoleflow.com
+         ansible_host: api.percepxion.ai
      vars:
        ansible_network_os: lantronix.oob.percepxion
        ansible_connection: ansible.netcommon.httpapi

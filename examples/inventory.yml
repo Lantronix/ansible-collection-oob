@@ -25,7 +25,7 @@ all:
         slc9k-primary:
           ansible_host: 192.0.2.10          # SLC9000 management IP or hostname
           ansible_user: sysadmin
-          ansible_password: "CHANGE_ME"     # Use ansible-vault in production
+          ansible_password: "{{ vault_slc_password }}"  # Define in an ansible-vault encrypted vars file
           ansible_network_os: lantronix.oob.slc9
           ansible_connection: ansible.netcommon.httpapi
           ansible_httpapi_use_ssl: true
@@ -34,7 +34,7 @@ all:
         # slc9k-secondary:
         #   ansible_host: 192.0.2.11
         #   ansible_user: sysadmin
-        #   ansible_password: "CHANGE_ME"
+        #   ansible_password: "{{ vault_slc_password }}"
         #   ansible_network_os: lantronix.oob.slc9
         #   ansible_connection: ansible.netcommon.httpapi
         #   ansible_httpapi_use_ssl: true
@@ -49,9 +49,9 @@ all:
     percepxion_platform:
       hosts:
         percepxion:
-          ansible_host: api.gopercepxion.ai
+          ansible_host: api.percepxion.ai
           ansible_user: "your.email@example.com"
-          ansible_password: "CHANGE_ME"     # Use ansible-vault in production
+          ansible_password: "{{ vault_percepxion_password }}"  # Define in an ansible-vault encrypted vars file
           ansible_network_os: lantronix.oob.percepxion
           ansible_connection: ansible.netcommon.httpapi
           ansible_httpapi_use_ssl: true

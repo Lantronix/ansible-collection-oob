@@ -4,6 +4,65 @@ Changelog
 
 .. contents:: Topics
 
+v1.7.0
+======
+
+Release Summary
+---------------
+
+Fixes for current SLC9000 firmware and Percepxion SaaS, plus two deprecations.
+
+Minor Changes
+-------------
+
+- ``lantronix.oob.slc_network``: reads the interface mode from the running
+  configuration and applies changes as ``set network port`` commands, so a
+  DHCP interface can be given a static address in one step and an interface
+  can be returned to DHCP. Static mode now requires ``ipv4_address`` and
+  ``netmask``. New return values ``previous`` and ``commands``.
+- ``lantronix.oob.slc_config``: ``action=batch`` warns about lines that
+  current SLC firmware rejects in a batch (anything other than ``set``
+  commands and the ``admin banner``, ``events``, ``ftp``, ``site``,
+  ``system``, ``web`` and ``connect global`` commands) and returns them in
+  ``unsupported_commands``. The documentation describes the per-command output
+  current firmware returns.
+- ``lantronix.oob.slc_firmware``: new return values ``last_update_date``,
+  ``last_update_result`` and ``update_message``.
+- Module utilities: a 404 from the SLC or Percepxion API raises
+  ``AnsibleLantronixNotFoundError``, a subclass of ``AnsibleLantronixError``,
+  so existing error handling is unchanged.
+
+Deprecated Features
+-------------------
+
+- ``lantronix.oob.slc_config``: ``action=compare`` is deprecated and will be
+  removed in 2.0.0. SLC9000 firmware does not serve ``GET /config/compare``;
+  the action now fails with a message saying so.
+- ``lantronix.oob.slc_managed_devices``: ``filter_status`` is deprecated and
+  will be removed in 2.0.0. Device records carry no status field, so the
+  filter never matched; the module now warns when it is set.
+
+Bugfixes
+--------
+
+- ``lantronix.oob.slc_config`` ``action=batch`` (and ``slc_network``, which
+  uses it): on SLC9000 9.7.0.2 the request never returned and timed out,
+  because the device read only the first part of a request whose headers and
+  body arrived in separate writes. The batch request is now sent in a single
+  write.
+- ``lantronix.oob.slc_firmware``: ``state=check`` failed with a 404 on current
+  firmware because it read ``/firmware/status``. It now reads
+  ``/firmware/version`` and falls back to the old path only on a 404.
+- ``lantronix.oob.slc_network``: setting a static address on an interface in
+  DHCP mode failed, and ``dhcp: true`` did not switch an interface to DHCP.
+  An interface's DHCP lease was also read as a static address.
+- ``lantronix.oob.percepxion_users``: creating a user on Percepxion SaaS, which
+  doesn't create accounts through the API, failed with a bare 404. It now
+  fails with a message to invite the user from the Percepxion web UI.
+- Documentation, examples and playbooks name ``api.percepxion.ai`` as the
+  Percepxion host. ``playbooks/slc/slc_managed_devices.yml`` filters on device
+  type instead of the deprecated ``filter_status``.
+
 v1.6.0
 ======
 

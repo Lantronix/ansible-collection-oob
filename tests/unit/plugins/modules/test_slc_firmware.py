@@ -108,3 +108,25 @@ def test_slc_firmware_passes_validate_certs_to_client():
     call_kwargs = mock_cls.call_args[1]
     assert "verify_ssl" in call_kwargs
     assert call_kwargs["verify_ssl"] is False
+
+
+def test_check_maps_version_endpoint_fields():
+    status = {"current_firmware_version": "9.7.0.2R1", "alternate_firmware_version": "9.7.0.0R21",
+              "current_boot_bank": 2, "firmware_update_date": "2026-11-20T14:02:11Z",
+              "firmware_update_status": "success"}
+    with patch("ansible_collections.lantronix.oob.plugins.modules.slc_firmware.AnsibleModule") as mock_mod:
+        with patch("ansible_collections.lantronix.oob.plugins.modules.slc_firmware.Connection"):
+            with patch("ansible_collections.lantronix.oob.plugins.modules.slc_firmware.SLC9Client") as mock_cls:
+                mock_cls.return_value.get_firmware_status.return_value = status
+                mock_cls.return_value.get_firmware_update_status.return_value = {"status": "none", "message": ["idle"]}
+                m = MagicMock()
+                m.params = {"state": "check"}
+                mock_mod.return_value = m
+                slc_firmware.main()
+    fw = m.exit_json.call_args[1]["firmware"]
+    assert fw["active_bank"] == "bank2"
+    assert fw["last_update_date"] == "2026-11-20T14:02:11Z"
+    assert fw["last_update_result"] == "success"
+    assert fw["update_status"] == "none"
+    assert fw["update_message"] == ["idle"]
+    assert fw["update_progress"] == 0
