@@ -17,6 +17,27 @@ class AnsibleLantronixServerError(AnsibleLantronixError):
     pass
 
 
+class AnsibleLantronixNotFoundError(AnsibleLantronixError):
+    """Raised when the API answers 404 (the endpoint or object does not exist).
+
+    Lets a module tell an endpoint this firmware or platform does not serve
+    apart from other failures, for example to fall back to an older path.
+    """
+    pass
+
+
+def raise_for_http_error(exc):
+    """Re-raise a requests.HTTPError as the matching AnsibleLantronixError subclass."""
+    status = getattr(exc.response, "status_code", None)
+    if not isinstance(status, int):
+        status = None
+    if status == 404:
+        raise AnsibleLantronixNotFoundError(api_error_message(exc))
+    if status is not None and status >= 500:
+        raise AnsibleLantronixServerError(api_error_message(exc))
+    raise AnsibleLantronixError(api_error_message(exc))
+
+
 def build_result(changed=False, data=None, diff=None):
     """Return a standardised result dict for module.exit_json()."""
     result = {"changed": changed}

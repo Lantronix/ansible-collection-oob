@@ -73,3 +73,28 @@ def test_slc_managed_devices_passes_validate_certs_to_client():
     call_kwargs = mock_cls.call_args[1]
     assert "verify_ssl" in call_kwargs
     assert call_kwargs["verify_ssl"] is False
+
+
+def test_filter_status_warns_when_records_have_no_status():
+    records = {"total_devices": 2, "devices": [{"port_id": 1, "type": "Cisco IOS"}, {"port_id": 2, "type": "Junos"}]}
+    with patch("ansible_collections.lantronix.oob.plugins.modules.slc_managed_devices.AnsibleModule") as mock_mod:
+        with patch("ansible_collections.lantronix.oob.plugins.modules.slc_managed_devices.Connection"):
+            with patch("ansible_collections.lantronix.oob.plugins.modules.slc_managed_devices.SLC9Client") as mock_cls:
+                mock_cls.return_value.get_managed_devices.return_value = records
+                m = MagicMock()
+                m.params = {"filter_status": "managed"}
+                mock_mod.return_value = m
+                slc_managed_devices.main()
+    m.warn.assert_called_once()
+    assert "2 devices" in m.warn.call_args[0][0]
+    assert m.exit_json.call_args[1]["managed_devices"] == []
+
+
+def test_filter_status_option_is_marked_for_removal():
+    with patch("ansible_collections.lantronix.oob.plugins.modules.slc_managed_devices.AnsibleModule") as mock_mod:
+        with patch("ansible_collections.lantronix.oob.plugins.modules.slc_managed_devices.Connection"):
+            with patch("ansible_collections.lantronix.oob.plugins.modules.slc_managed_devices.SLC9Client"):
+                slc_managed_devices.main()
+    spec = mock_mod.call_args[1]["argument_spec"]["filter_status"]
+    assert spec["removed_in_version"] == "2.0.0"
+    assert spec["removed_from_collection"] == "lantronix.oob"

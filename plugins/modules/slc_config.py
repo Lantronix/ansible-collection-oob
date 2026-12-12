@@ -13,7 +13,8 @@ author:
 description:
   - Provides four configuration actions on an SLC9000 device.
   - C(get) retrieves the current running configuration as CLI commands. Read-only.
-  - C(compare) shows a diff between running and saved configuration. Read-only.
+  - C(compare) is deprecated. It calls GET /config/compare, which SLC9000 firmware does
+    not serve, so it fails with a message saying so. It will be removed in 2.0.0.
   - C(save) calls POST /config/save with an empty config_record list (confirms the endpoint
     is reachable and returns success). Always C(changed=True).
   - C(batch) executes a list of CLI configuration commands. Always C(changed=True).
@@ -22,14 +23,18 @@ notes:
     regardless of whether the resulting configuration differs.
   - Use C(get) before C(batch) to inspect current state if idempotency matters
     for your use case.
-  - C(commands) passed to C(batch) are not filtered or validated by this module,
-    including disruptive commands such as C(reload), C(factory-reset), or
-    C(erase startup-config). This is deliberate, a playbook's C(commands) list is
-    already reviewed and version-controlled before it runs, unlike an interactive
-    agent choosing a command at runtime, so the module does not second-guess it.
-    Use C(--check) to preview which tasks would run C(batch) without applying
-    anything, and review C(commands) content carefully, especially when built
-    from a template or variable.
+  - C(commands) passed to C(batch) are sent as written. The module doesn't remove or
+    rewrite any line; a playbook's C(commands) list is reviewed and version-controlled
+    before it runs. Use C(--check) to preview which tasks would run C(batch) without
+    applying anything.
+  - Current SLC firmware accepts only C(set) commands and the C(admin banner), C(admin events),
+    C(admin ftp), C(admin site), C(admin system), C(admin web) and C(connect global) commands
+    in a batch, and rejects the whole batch when any line falls outside that list. Earlier
+    firmware accepted other commands, including C(show). The module warns about lines outside
+    the list and returns them in C(unsupported_commands), but still sends the batch, so the
+    device decides.
+  - Commands that prompt for input (for example a password or a confirmation) can't run in a
+    batch.
 options:
   action:
     description: Configuration action to perform.
@@ -46,11 +51,6 @@ EXAMPLES = r"""
 - name: Retrieve current running configuration
   lantronix.oob.slc_config:
     action: get
-  register: result
-
-- name: Show diff between running and saved config
-  lantronix.oob.slc_config:
-    action: compare
   register: result
 
 - name: Save running configuration to flash
@@ -73,17 +73,27 @@ commands:
   type: list
   elements: str
 diff:
-  description: Diff output between running and saved configuration. Present when C(action=compare).
+  description: Diff output from the device. Only returned by firmware that serves GET /config/compare.
   returned: when action is compare
   type: str
+unsupported_commands:
+  description:
+    - Lines from C(commands) that current SLC firmware rejects in a batch. When this is not
+      empty, the module also warns.
+  returned: when action is batch
+  type: list
+  elements: str
+  sample: []
+  version_added: "1.7.0"
 result:
   description:
     - Raw API response from the batch operation. Present when C(action=batch)
       and the module did not run in check mode.
     - Contains C(status), C(code), and C(message). C(message) is a list of
-      strings and may include command output for commands the device returns
-      text for (for example C(show) commands); for commands with no textual
-      output it is typically a confirmation message.
+      strings. Current firmware returns one entry per command, holding the text
+      the command printed (empty for most C(set) commands), so check the entries
+      for CLI error text; the batch can report success while a command printed
+      an error. Earlier firmware returns a single confirmation message.
   returned: when action is batch and not check_mode
   type: dict
   sample:
@@ -95,8 +105,8 @@ result:
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.connection import Connection
-from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import SLC9Client
-from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
+from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import SLC9Client, batch_unsupported_lines
+from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError, AnsibleLantronixNotFoundError
 
 
 def main():
@@ -125,8 +135,18 @@ def main():
         return
 
     if action == "compare":
+        module.deprecate(
+            "action=compare calls an endpoint SLC9000 firmware does not serve and will be removed",
+            version="2.0.0",
+            collection_name="lantronix.oob",
+        )
         try:
             result = client.compare_config()
+        except AnsibleLantronixNotFoundError:
+            module.fail_json(
+                msg="This SLC does not serve GET /config/compare. Use action=get to read the running "
+                    "configuration and compare it with a saved copy."
+            )
         except AnsibleLantronixError as exc:
             module.fail_json(msg=str(exc))
         module.exit_json(changed=False, diff=result.get("diff", ""))
@@ -141,12 +161,19 @@ def main():
         module.exit_json(changed=True)
         return
 
-    exit_kwargs = {"changed": True}
+    unsupported = batch_unsupported_lines(module.params["commands"])
+    if unsupported:
+        module.warn(
+            "Current SLC firmware rejects the whole batch when it contains any of these lines: {0}. "
+            "Only set commands and the admin banner, events, ftp, site, system and web and "
+            "connect global commands are accepted.".format("; ".join(unsupported))
+        )
+    exit_kwargs = {"changed": True, "unsupported_commands": unsupported}
     if not module.check_mode:
         try:
             exit_kwargs["result"] = client.post_config_batch(module.params["commands"])
         except AnsibleLantronixError as exc:
-            module.fail_json(msg=str(exc))
+            module.fail_json(msg=str(exc), unsupported_commands=unsupported)
     module.exit_json(**exit_kwargs)
 
 

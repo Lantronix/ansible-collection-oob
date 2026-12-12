@@ -12,17 +12,17 @@ author:
   - Lantronix Product Team (@lantronix)
 description:
   - Returns the list of devices discovered on SLC9000 serial ports via GET /managed_devices.
-  - Optionally filters the list by device status.
+  - Which devices the list includes depends on the firmware release.
   - This is a read-only module. Device management state is controlled via the
     SLC9000 web UI or CLI.
 options:
   filter_status:
     description:
-      - Filter returned devices by management status.
-      - C(managed) returns only devices under active management.
-      - C(unmanaged) returns devices detected but not yet managed.
-      - C(discovered) returns devices in the discovery phase.
-      - When omitted, all devices are returned regardless of status.
+      - Deprecated, and removed in a future major release.
+      - Filters on a C(status) field in each device record. The SLC9000 API does not return
+        that field, so any value returns an empty list and the module warns. Omit the option,
+        or filter the returned list on the fields it does carry, such as C(port_id) or C(type).
+      - Port state is reported per port by M(lantronix.oob.slc_device_ports).
     type: str
     choices: [managed, unmanaged, discovered]
 """
@@ -32,20 +32,14 @@ EXAMPLES = r"""
   lantronix.oob.slc_managed_devices:
   register: result
 
-- name: List only actively managed devices
-  lantronix.oob.slc_managed_devices:
-    filter_status: managed
-  register: result
-
-- name: Find unmanaged devices for onboarding
-  lantronix.oob.slc_managed_devices:
-    filter_status: unmanaged
-  register: result
+- name: Devices on serial ports 1 to 8
+  ansible.builtin.set_fact:
+    first_eight: "{{ result.managed_devices | selectattr('port_id', 'le', 8) | list }}"
 """
 
 RETURN = r"""
 managed_devices:
-  description: List of devices discovered on serial ports, filtered by C(filter_status) when set.
+  description: List of devices discovered on serial ports.
   returned: always
   type: list
   elements: dict
@@ -92,6 +86,8 @@ def main():
             filter_status=dict(
                 type="str",
                 choices=["managed", "unmanaged", "discovered"],
+                removed_in_version="2.0.0",
+                removed_from_collection="lantronix.oob",
             ),
         ),
         supports_check_mode=True,
@@ -109,6 +105,11 @@ def main():
 
     filter_status = module.params.get("filter_status")
     if filter_status:
+        if devices and not any("status" in d for d in devices):
+            module.warn(
+                "filter_status matched nothing: the device records this SLC returns carry no "
+                "status field. Omit filter_status to get all {0} devices.".format(len(devices))
+            )
         devices = [d for d in devices if d.get("status") == filter_status]
 
     module.exit_json(changed=False, managed_devices=devices)

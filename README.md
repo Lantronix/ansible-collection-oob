@@ -1,6 +1,6 @@
 # lantronix.oob Ansible Collection
 
-Manage Lantronix Out-of-Band infrastructure from Ansible. The `lantronix.oob` collection provides 21 active modules covering SLC9000 device configuration and Percepxion fleet management, the only Ansible collection that automates the full OOB infrastructure stack, not just the appliance.
+Manage Lantronix Out-of-Band infrastructure from Ansible. The `lantronix.oob` collection provides 23 active modules covering SLC9000 device configuration and Percepxion fleet management, the only Ansible collection that automates the full OOB infrastructure stack, not just the appliance.
 
 ## Installation
 
@@ -50,11 +50,11 @@ The minimum supported `ansible-core` version is declared in `meta/runtime.yml`.
 |---|---|
 | `lantronix.oob.slc_facts` | Gather hardware/firmware/status facts |
 | `lantronix.oob.slc_users` | Manage local user accounts |
-| `lantronix.oob.slc_network` | Configure ethernet interfaces |
+| `lantronix.oob.slc_network` | Set ethernet interfaces to DHCP or a static IPv4 address |
 | `lantronix.oob.slc_system` | Manage hostname, NTP, timezone, reboot |
 | `lantronix.oob.slc_device_ports` | Query serial/console port configuration |
 | `lantronix.oob.slc_firmware` | Check firmware version, trigger upgrades |
-| `lantronix.oob.slc_config` | Backup, compare, batch commands, save config |
+| `lantronix.oob.slc_config` | Back up the running config, apply batch commands, save config |
 | `lantronix.oob.slc_managed_devices` | Query devices connected via serial ports |
 | `lantronix.oob.slc_groups` | Keep custom user groups (ports and rights for directory-mapped access) identical on SLC 8000, SLC9000 and EMG console managers over SSH, including delete |
 
@@ -74,7 +74,7 @@ The minimum supported `ansible-core` version is declared in `meta/runtime.yml`.
 | `lantronix.oob.percepxion_telemetry` | Device telemetry stats and historical data |
 | `lantronix.oob.percepxion_event_rules` | Create, update, delete event rules and email/SMS notification actions |
 | `lantronix.oob.percepxion_device_tags` | Create device tags and assign or unassign them to devices |
-| `lantronix.oob.percepxion_users` | Create, delete, suspend, and resume user accounts; bulk suspend/resume by username or email, allowlist lockdown mode |
+| `lantronix.oob.percepxion_users` | Create (where the platform allows it), delete, suspend, and resume user accounts; bulk suspend/resume by username or email, allowlist lockdown mode |
 | `lantronix.oob.percepxion_slc_groups` | Keep custom user groups (ports and rights for directory-mapped access) identical on SLC console managers across the fleet, through Percepxion |
 | `lantronix.oob.percepxion_aoob_session` | *(Deprecated, removed in 2.0.0)* Connect/disconnect endpoints are device-token authenticated, not reachable with user credentials. Use the Percepxion web interface. |
 
@@ -204,7 +204,7 @@ slc_devices:
 percepxion:
   hosts:
     percepxion_platform:
-      ansible_host: api.consoleflow.com
+      ansible_host: api.percepxion.ai
   vars:
     ansible_network_os: lantronix.oob.percepxion
     ansible_connection: ansible.netcommon.httpapi

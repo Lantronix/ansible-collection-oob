@@ -61,7 +61,10 @@ options:
     type: str
   state:
     description:
-      - C(present) creates the user if missing.
+      - C(present) creates the user if missing. Percepxion SaaS doesn't create accounts through
+        the API. Invite the user from the Percepxion web UI, then manage the account with this
+        module. On an instance that doesn't serve user creation, C(present) for a missing user
+        fails with a message saying so, and check mode still reports the change.
       - C(absent) deletes the user if present.
       - C(suspended) disables an existing user's access.
       - C(enabled) restores a suspended user's access.
@@ -148,7 +151,7 @@ skipped:
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.connection import Connection
 from ansible_collections.lantronix.oob.plugins.module_utils.percepxion_client import PercepxionClient
-from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
+from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError, AnsibleLantronixNotFoundError
 
 
 def _make_client(connection, module):
@@ -294,11 +297,18 @@ def main():
             if current is None:
                 changed = True
                 if not module.check_mode:
-                    client.create_user(
-                        username=username,
-                        role=module.params.get("role") or "user",
-                        password=module.params.get("password"),
-                    )
+                    try:
+                        client.create_user(
+                            username=username,
+                            role=module.params.get("role") or "user",
+                            password=module.params.get("password"),
+                        )
+                    except AnsibleLantronixNotFoundError:
+                        module.fail_json(
+                            msg="This Percepxion instance doesn't create users through the API. Invite "
+                                "'{0}' from the Percepxion web UI, then manage the account with this "
+                                "module.".format(username)
+                        )
 
         elif state == "absent":
             if current is not None:

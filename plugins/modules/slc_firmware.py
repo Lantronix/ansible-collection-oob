@@ -11,8 +11,9 @@ version_added: "1.0.0"
 author:
   - Lantronix Product Team (@lantronix)
 description:
-  - When C(state=check), returns current and alternate firmware versions plus
-    update status. Always C(changed=False).
+  - When C(state=check), returns current and alternate firmware versions, the
+    result of the last update, and the status of an update in progress.
+    Always C(changed=False).
   - When C(state=update), posts a firmware update request to the device. Always
     C(changed=True). The device downloads and installs the image asynchronously;
     poll C(state=check) to track progress.
@@ -58,9 +59,9 @@ EXAMPLES = r"""
 - name: Trigger firmware update (no immediate reboot)
   lantronix.oob.slc_firmware:
     state: update
-    url: "http://fileserver.example.com/firmware/slc9update-9.8.0.0R1.tgz"
+    url: "http://fileserver.example.com/firmware/slc9update-9.7.0.2R1.tgz"
     md5_key: "{{ vault_fw_md5_key }}"
-    description: "Upgrade to 9.8.0.0R1"
+    description: "Upgrade to 9.7.0.2R1"
 """
 
 RETURN = r"""
@@ -81,12 +82,29 @@ firmware:
       description: Which bank is currently active.
       type: str
       sample: bank1
-    update_status:
-      description: Current update job status (idle, in_progress, complete, failed).
+    last_update_date:
+      description: Date of the last firmware update (RFC 3339). Jan 1, 2000 when the firmware has never been updated.
       type: str
-      sample: idle
+      sample: "2026-11-20T14:02:11Z"
+      version_added: "1.7.0"
+    last_update_result:
+      description: Result of the last firmware update as the device reports it (for example C(SUCCESS) or C(error)), or C(null) when never updated.
+      type: str
+      sample: SUCCESS
+      version_added: "1.7.0"
+    update_status:
+      description: Status of an update in progress (none, downloading, updating, completed, error, rebooting).
+      type: str
+      sample: none
+    update_message:
+      description: Messages the device reports for the update in progress.
+      type: list
+      elements: str
+      version_added: "1.7.0"
     update_progress:
-      description: Update progress percentage (0-100).
+      description:
+        - Update progress percentage. The device does not report progress, so this is C(0) unless a
+          future firmware adds it. Kept for compatibility; use C(update_status).
       type: int
       sample: 0
 """
@@ -119,11 +137,17 @@ def main():
     except AnsibleLantronixError as exc:
         module.fail_json(msg=str(exc))
 
+    message = update_status.get("message") or []
+    if not isinstance(message, list):
+        message = [str(message)]
     firmware_info = {
         "current_firmware_version": status.get("current_firmware_version", ""),
         "alternate_firmware_version": status.get("alternate_firmware_version", ""),
         "active_bank": "bank{0}".format(status.get("current_boot_bank", "")),
+        "last_update_date": status.get("firmware_update_date", ""),
+        "last_update_result": status.get("firmware_update_status", ""),
         "update_status": update_status.get("status", ""),
+        "update_message": message,
         "update_progress": update_status.get("progress", 0),
     }
 

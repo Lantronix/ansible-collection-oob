@@ -67,14 +67,13 @@ def test_post_config_batch_connection_drop_verifies_success():
     """R21 drops the connection after applying commands that trigger a service
     restart. If the submitted commands show up in the running config afterward,
     treat it as success rather than raising."""
-    import requests as req
     client = make_client()
     commands = ["set ntp state enable sync poll poll local localserver1 pool.ntp.org"]
     get_response = MagicMock()
     get_response.json.return_value = {"commands": commands}
     get_response.raise_for_status = MagicMock()
     with patch("time.sleep"), \
-         patch.object(client.session, "post", side_effect=req.exceptions.ConnectionError()), \
+         patch.object(client, "_post_one_record", side_effect=ConnectionResetError()), \
          patch.object(client.session, "get", return_value=get_response):
         result = client.post_config_batch(commands)
         assert result["status"] == 200
@@ -86,14 +85,138 @@ def test_post_config_batch_connection_drop_raises_when_not_confirmed():
     the running config afterward, this is a genuine failure -- raise rather
     than silently returning as if it succeeded."""
     from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
-    import requests as req
     client = make_client()
     commands = ["set ntp srcipaddr eth1"]
     get_response = MagicMock()
     get_response.json.return_value = {"commands": ["set hostname slc9k-dc1"]}
     get_response.raise_for_status = MagicMock()
     with patch("time.sleep"), \
-         patch.object(client.session, "post", side_effect=req.exceptions.ReadTimeout()), \
+         patch.object(client, "_post_one_record", side_effect=TimeoutError()), \
          patch.object(client.session, "get", return_value=get_response):
         with pytest.raises(AnsibleLantronixError, match="set ntp srcipaddr eth1"):
             client.post_config_batch(commands)
+
+
+def _http_error(status, message):
+    import requests as req
+    err_resp = MagicMock()
+    err_resp.status_code = status
+    err_resp.json.return_value = {"message": message}
+    return req.HTTPError(response=err_resp)
+
+
+def test_404_raises_not_found_subclass():
+    from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixNotFoundError
+    client = make_client()
+    resp = MagicMock()
+    resp.raise_for_status.side_effect = _http_error(404, "not found")
+    with patch.object(client.session, "get", return_value=resp):
+        with pytest.raises(AnsibleLantronixNotFoundError):
+            client.get_system_version()
+
+
+def test_firmware_status_reads_version_endpoint():
+    client = make_client()
+    ok = MagicMock()
+    ok.json.return_value = {"current_firmware_version": "9.7.0.2R1"}
+    with patch.object(client.session, "get", return_value=ok) as mock_get:
+        assert client.get_firmware_status()["current_firmware_version"] == "9.7.0.2R1"
+        mock_get.assert_called_once_with("https://192.0.2.1/api/v2/firmware/version")
+
+
+def test_firmware_status_falls_back_on_404():
+    client = make_client()
+    missing = MagicMock()
+    missing.raise_for_status.side_effect = _http_error(404, "not found")
+    ok = MagicMock()
+    ok.json.return_value = {"current_firmware_version": "9.7.0.0R10"}
+    with patch.object(client.session, "get", side_effect=[missing, ok]) as mock_get:
+        assert client.get_firmware_status()["current_firmware_version"] == "9.7.0.0R10"
+        assert mock_get.call_args_list[1][0][0] == "https://192.0.2.1/api/v2/firmware/status"
+
+
+def test_firmware_status_other_errors_do_not_fall_back():
+    from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
+    client = make_client()
+    denied = MagicMock()
+    denied.raise_for_status.side_effect = _http_error(403, "forbidden")
+    with patch.object(client.session, "get", return_value=denied) as mock_get:
+        with pytest.raises(AnsibleLantronixError, match="forbidden"):
+            client.get_firmware_status()
+        assert mock_get.call_count == 1
+
+
+def test_batch_unsupported_lines():
+    from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import batch_unsupported_lines
+    lines = ["set hostname a", "SET ntp x", "show px status", "admin banner login x", "admin reboot",
+             "connect global y", "", "   "]
+    assert batch_unsupported_lines(lines) == ["show px status", "admin reboot"]
+
+
+def test_parse_network_port_states():
+    from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import parse_network_port_states
+    lines = [
+        "set network port 1 state static ipaddr 192.0.2.5 mask 255.255.255.0",
+        "set network port 2 state dhcp",
+        "set network port 3 state disable",
+        "set network port x state dhcp",
+        "set network port 4 mtu 1500",
+    ]
+    ports = parse_network_port_states(lines)
+    assert ports[1] == {"source": "static", "ipv4_address": "192.0.2.5", "netmask": "255.255.255.0"}
+    assert ports[2]["source"] == "dhcp" and ports[2]["ipv4_address"] == ""
+    assert ports[3]["source"] == "disable"
+    assert 4 not in ports
+
+
+def test_batch_sends_headers_and_body_in_one_write():
+    client = make_client()
+    reply = (b"HTTP/1.0 200 OK\nContent-Type: application/json\n\n"
+             b'{"status": 200, "code": "SUCCESS", "message": ["", ""]}')
+    mod = "ansible_collections.lantronix.oob.plugins.module_utils.slc9_client"
+    with patch(mod + ".socket.create_connection") as create, patch(mod + ".ssl.create_default_context") as mkctx:
+        tls = mkctx.return_value.wrap_socket.return_value
+        tls.recv.side_effect = [reply, b""]
+        result = client.post_config_batch(["set hostname a", "set ntp state enable"])
+    assert result["code"] == "SUCCESS"
+    assert create.call_args[0][0] == ("192.0.2.1", 443)
+    assert tls.sendall.call_count == 1
+    sent = tls.sendall.call_args[0][0]
+    assert sent.startswith(b"POST /api/v2/config/batch HTTP/1.1\r\n")
+    assert b"X-auth-token: test-token-123\r\n" in sent
+    assert sent.endswith(b'{"commands":"set hostname a\\nset ntp state enable"}')
+    assert mkctx.return_value.verify_mode == 0  # verify_ssl=False
+
+
+def test_batch_reply_with_crlf_headers_parses():
+    client = make_client()
+    reply = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"status": 200, "code": "SUCCESS", "message": []}'
+    mod = "ansible_collections.lantronix.oob.plugins.module_utils.slc9_client"
+    with patch(mod + ".socket.create_connection"), patch(mod + ".ssl.create_default_context") as mkctx:
+        mkctx.return_value.wrap_socket.return_value.recv.side_effect = [reply[:20], reply[20:], b""]
+        assert client.post_config_batch(["set hostname a"])["code"] == "SUCCESS"
+
+
+def test_batch_body_status_error_raises_with_device_message():
+    from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
+    client = make_client()
+    text = '{"status": 400, "code": "INVALID_COMMAND", "message": ["Unsupported command: show px status"]}'
+    with patch.object(client, "_post_one_record", return_value=(200, text)):
+        with pytest.raises(AnsibleLantronixError, match="Unsupported command: show px status"):
+            client.post_config_batch(["show px status"])
+
+
+def test_batch_http_404_raises_not_found():
+    from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixNotFoundError
+    client = make_client()
+    with patch.object(client, "_post_one_record", return_value=(404, '{"message": ["API endpoint is invalid"]}')):
+        with pytest.raises(AnsibleLantronixNotFoundError):
+            client.post_config_batch(["set hostname a"])
+
+
+def test_batch_non_json_reply_raises():
+    from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
+    client = make_client()
+    with patch.object(client, "_post_one_record", return_value=(502, "<html>bad gateway</html>")):
+        with pytest.raises(AnsibleLantronixError, match="Invalid JSON"):
+            client.post_config_batch(["set hostname a"])

@@ -133,3 +133,36 @@ def test_slc_config_passes_validate_certs_to_client():
     call_kwargs = mock_cls.call_args[1]
     assert "verify_ssl" in call_kwargs
     assert call_kwargs["verify_ssl"] is False
+
+
+def test_compare_not_served_fails_clearly_and_deprecates():
+    from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixNotFoundError
+    with patch("ansible_collections.lantronix.oob.plugins.modules.slc_config.AnsibleModule") as mock_mod:
+        with patch("ansible_collections.lantronix.oob.plugins.modules.slc_config.Connection"):
+            with patch("ansible_collections.lantronix.oob.plugins.modules.slc_config.SLC9Client") as mock_cls:
+                mock_cls.return_value.compare_config.side_effect = AnsibleLantronixNotFoundError("Not Found")
+                m = MagicMock()
+                m.params = {"action": "compare", "commands": None}
+                m.fail_json.side_effect = SystemExit
+                mock_mod.return_value = m
+                try:
+                    slc_config.main()
+                except SystemExit:
+                    pass
+    m.deprecate.assert_called_once()
+    assert "action=get" in m.fail_json.call_args[1]["msg"]
+
+
+def test_batch_warns_and_returns_unsupported_lines():
+    m, client, mock_cls = run_module(
+        {"action": "batch", "commands": ["set hostname a", "show px status", "  ", "admin banner login text"]})
+    kwargs = m.exit_json.call_args[1]
+    assert kwargs["unsupported_commands"] == ["show px status"]
+    m.warn.assert_called_once()
+    client.post_config_batch.assert_called_once()
+
+
+def test_batch_all_supported_no_warning():
+    m, client, mock_cls = run_module({"action": "batch", "commands": ["set hostname a", "connect global x"]})
+    assert m.exit_json.call_args[1]["unsupported_commands"] == []
+    m.warn.assert_not_called()

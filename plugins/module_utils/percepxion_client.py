@@ -11,7 +11,7 @@ except ImportError:
     HAS_REQUESTS = False
     requests = None
 
-from ansible_collections.lantronix.oob.plugins.module_utils.common import api_error_message, AnsibleLantronixError
+from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError, raise_for_http_error
 
 
 class PercepxionClient:
@@ -60,7 +60,7 @@ class PercepxionClient:
             resp.raise_for_status()
             return resp.json()
         except requests.HTTPError as exc:
-            raise AnsibleLantronixError(api_error_message(exc))
+            raise_for_http_error(exc)
         except requests.RequestException as exc:
             raise AnsibleLantronixError("request to {0} failed: {1}".format(path, exc))
 
@@ -73,7 +73,7 @@ class PercepxionClient:
             resp.raise_for_status()
             return resp.json() if resp.content else {}
         except requests.HTTPError as exc:
-            raise AnsibleLantronixError(api_error_message(exc))
+            raise_for_http_error(exc)
         except requests.RequestException as exc:
             raise AnsibleLantronixError("request to {0} failed: {1}".format(path, exc))
 
@@ -86,7 +86,7 @@ class PercepxionClient:
             resp.raise_for_status()
             return resp.json() if resp.content else {}
         except requests.HTTPError as exc:
-            raise AnsibleLantronixError(api_error_message(exc))
+            raise_for_http_error(exc)
         except requests.RequestException as exc:
             raise AnsibleLantronixError("request to {0} failed: {1}".format(path, exc))
 
@@ -99,7 +99,7 @@ class PercepxionClient:
             resp.raise_for_status()
             return resp.json() if resp.content else {}
         except requests.HTTPError as exc:
-            raise AnsibleLantronixError(api_error_message(exc))
+            raise_for_http_error(exc)
         except requests.RequestException as exc:
             raise AnsibleLantronixError("request to {0} failed: {1}".format(path, exc))
 
@@ -182,7 +182,7 @@ class PercepxionClient:
             resp.raise_for_status()
             return resp.json() if resp.content else {}
         except requests.HTTPError as exc:
-            raise AnsibleLantronixError(api_error_message(exc))
+            raise_for_http_error(exc)
 
     def search_content(self, content_type=None, limit=100):
         payload = self._scope({"limit": limit})
@@ -320,7 +320,7 @@ class PercepxionClient:
             resp.raise_for_status()
             return resp.text
         except requests.HTTPError as exc:
-            raise AnsibleLantronixError(api_error_message(exc))
+            raise_for_http_error(exc)
 
     # --- Telemetry ---
 
