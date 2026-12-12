@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   call:
-    uses: ansible-collections/partner-certification-checker/.github/workflows/certification-reusable.yml@v6.0.0 # zizmor: ignore[unpinned-uses]
+    uses: ansible-collections/partner-certification-checker/.github/workflows/certification-reusable.yml@v7.0.0 # zizmor: ignore[unpinned-uses]
     # The slc terminal and cliconf plugins import ansible.netcommon.
     with:
       collection-deps: "ansible.netcommon"
