@@ -79,8 +79,10 @@
     fail_msg: >-
       NetBox gate job {{ _oob_coverage_gate_start.json.result.id }} did not complete
       (status {{ _oob_coverage_gate_job.json.result.status.value | default('unknown') }},
-      {{ _oob_coverage_gate_job.json.result.error | default('') }}). If another run of the
-      script started meanwhile, run the play again.
+      {{ _oob_coverage_gate_job.json.result.error | default('') }}).
+      {{ 'NetBox returned no result: the user of this token needs permission to view jobs (core.view_job).'
+         if _oob_coverage_gate_job.json is defined and not _oob_coverage_gate_job.json.result | default(none)
+         else 'If another run of the script started meanwhile, run the play again.' }}
     quiet: true
 
 - name: Keep the NetBox gate output

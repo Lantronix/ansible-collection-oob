@@ -36,6 +36,9 @@ Minor Changes
 
 - ``lantronix.oob.oob_coverage_gate``: when NetBox refuses to start the gate
   script, the error now includes NetBox's reason.
+- ``lantronix.oob.oob_coverage_gate``: the error and the documentation name the
+  permission to view jobs, which NetBox 4.7.4 and later require to read the
+  gate's result.
 - Documentation names SLC9000 firmware 9.7.0.2R1 as the minimum supported version.
 - Documentation states that discovery states, used by the ``states`` watch of
   ``lantronix.oob.percepxion_events`` and by the default ready states of

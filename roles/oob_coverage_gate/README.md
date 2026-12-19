@@ -12,6 +12,7 @@ The role runs the console coverage gate (the NetBox script `ConsoleCoverageGate`
 - For the default ready states, SLC9000 firmware 9.8.0.0 or later. `Managed` and `Identified` come from serial port discovery, which that release added.
 - Each device's console port cabled, in NetBox or Nautobot, to the SLC console server port that reaches it.
 - An API token that can view the devices and run the script or job.
+  - NetBox 4.7.4 and later return a script's result only to a user who can view its job. Give the token's user the `view` permission on `Core > Job`; the constraint `{"user__username": "<that user>"}` limits it to its own jobs.
 - Device names in the play that match the source of truth, or set `oob_coverage_gate_devices`.
 
 ## Role Variables
