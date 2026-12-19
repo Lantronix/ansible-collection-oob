@@ -1,0 +1,180 @@
+---
+# console_gated_change, change a device over its serial console, only on a ready console path
+#
+# What this does, in order:
+#   1. Runs the console coverage gate for every device in the change. If any of them
+#      has no ready console path, the play stops before anything is changed.
+#   2. One device at a time, reads the device's own hostname over the console and stops
+#      if it isn't the device the change is for. A console cable recorded on the wrong
+#      port would otherwise send the change to another device.
+#   3. Applies the configuration lines, and only those the device doesn't already have.
+#   4. Runs your verify command. If it doesn't show the expected text, applies your
+#      rollback lines (when step 3 changed something) and stops before the next device.
+#   The running configuration is changed. Saving it is left to you.
+#
+# Before you start: as for console_show_version.
+#
+# Settings (extra vars):
+#   target                            hosts to change (required)
+#   console_change_lines              configuration lines (required)
+#   console_change_rollback_lines     lines that undo the change (required)
+#   console_change_verify_command     show command to run after the change (required)
+#   console_change_verify_text        text its output must contain (required)
+#   console_change_expected_hostname  the device's own hostname, when it differs from its
+#                                     name in NetBox or Nautobot
+#   console_change_hostname_command   command whose output holds that hostname
+#                                     (default: show running-config | include ^hostname)
+#   console_logout_command            logs out of the device, when the play logged in (default: exit)
+#
+# See the change without making it:
+#   ansible-playbook -i console_path.yml lantronix.oob.console_gated_change --check --diff -e @change.yml
+#
+# change.yml:
+#   target: edge-sw-01
+#   console_change_lines: |
+#     interface GigabitEthernet0/8
+#      description uplink to core-02
+#   console_change_rollback_lines: |
+#     interface GigabitEthernet0/8
+#      no description
+#   console_change_verify_command: show running-config interface GigabitEthernet0/8
+#   console_change_verify_text: description uplink to core-02
+
+- name: Require devices to change
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  tasks:
+    # Without this, a missing or misspelled target would match no hosts and look like success.
+    - name: Require a target that matches console path hosts
+      ansible.builtin.assert:
+        that: query('ansible.builtin.inventory_hostnames', target | default('no_target_given')) | length > 0
+        fail_msg: "Set target to one or more hosts from the lantronix.oob.console_path inventory."
+        quiet: true
+
+- name: Gate the change on a ready console path
+  hosts: "{{ target | default('no_target_given') }}"
+  gather_facts: false
+  any_errors_fatal: true
+
+  tasks:
+    - name: Require the change, its check and its rollback
+      ansible.builtin.assert:
+        that:
+          - console_path_device is defined
+          - console_change_lines | default('', true) | trim | length > 0
+          - console_change_rollback_lines | default('', true) | trim | length > 0
+          - console_change_verify_command | default('', true) is match('show ')
+          - console_change_verify_text | default('', true) | trim | length > 0
+        fail_msg: >-
+          Use hosts from the lantronix.oob.console_path inventory and set console_change_lines,
+          console_change_rollback_lines, console_change_verify_command (a show command) and
+          console_change_verify_text. See the header of this playbook.
+        quiet: true
+
+    - name: Check console coverage
+      ansible.builtin.include_role:
+        name: lantronix.oob.oob_coverage_gate
+      vars:
+        oob_coverage_gate_source: "{{ console_path_source }}"
+        oob_coverage_gate_devices: "{{ ansible_play_hosts | map('extract', hostvars, 'console_path_device') | list }}"
+        # Fixed here so extra settings can't turn the gate into a report.
+        oob_coverage_gate_fail: true
+        oob_coverage_gate_require_all_devices: true
+        oob_coverage_gate_min_in_scope: 1
+
+    - name: Require the same console port in the gate and the inventory
+      ansible.builtin.assert:
+        that:
+          - >-
+            oob_coverage_gate_report.devices | selectattr('covered')
+            | selectattr('device', 'equalto', console_path_device) | selectattr('slc', 'equalto', console_path_slc)
+            | selectattr('slc_port', 'equalto', console_path_slc_port) | list | length > 0
+        fail_msg: >-
+          The gate checked a different console port than {{ console_path_slc }} {{ console_path_slc_port }}.
+          Refresh the inventory (--flush-cache) and run the play again.
+        quiet: true
+
+- name: Change one device at a time over its serial console
+  hosts: "{{ target | default('no_target_given') }}"
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+
+  vars:
+    console_change_hostname_command: show running-config | include ^hostname
+    console_change_expected_hostname: "{{ console_path_device }}"
+    console_logout_command: exit
+
+  tasks:
+    - name: Change the device, then log out
+      block:
+        - name: Read the device's own hostname
+          ansible.netcommon.cli_command:
+            command: "{{ console_change_hostname_command }}"
+          register: console_change_hostname
+          changed_when: false
+
+        - name: Require the device the change is for
+          ansible.builtin.assert:
+            that:
+              - >-
+                console_change_expected_hostname | lower in
+                (console_change_hostname.stdout | lower | regex_findall('[a-z0-9][a-z0-9._-]*'))
+            fail_msg: >-
+              {{ console_path_slc }} {{ console_path_slc_port }} answered "{{ console_change_hostname.stdout | trim }}",
+              not {{ console_change_expected_hostname }}. Nothing was changed. Check the console cable in the source of
+              truth, or set console_change_expected_hostname.
+            quiet: true
+
+        - name: Apply the change and verify it
+          block:
+            - name: Apply the configuration lines
+              ansible.netcommon.cli_config:
+                config: "{{ console_change_lines }}"
+              register: console_change_result
+
+            - name: Read the result back
+              ansible.netcommon.cli_command:
+                command: "{{ console_change_verify_command }}"
+              register: console_change_readback
+              when: not ansible_check_mode
+
+            - name: Require the expected text
+              ansible.builtin.assert:
+                that: console_change_verify_text in console_change_readback.stdout
+                fail_msg: "{{ console_change_verify_command }} doesn't show the expected text."
+                quiet: true
+              when: not ansible_check_mode
+          rescue:
+            # A device that already had the lines wasn't changed by this play, so there is nothing to undo.
+            - name: Apply the rollback lines
+              ansible.netcommon.cli_config:
+                config: "{{ console_change_rollback_lines }}"
+              register: console_change_rollback
+              when:
+                - not ansible_check_mode
+                - console_change_result is failed or console_change_result is changed
+
+            - name: Stop after the rollback
+              ansible.builtin.fail:
+                msg: >-
+                  The change on {{ console_path_device }} failed{{ '; nothing was changed' if console_change_rollback is skipped else ' and was rolled back' }}:
+                  {{ ansible_failed_result.msg | default('see the task above') }}
+
+        - name: Report the change
+          ansible.builtin.debug:
+            msg: >-
+              {{ console_path_device }} through {{ console_path_slc }} {{ console_path_slc_port }}:
+              {{ 'already as requested' if not console_change_result.changed
+                 else ('would change' if ansible_check_mode else 'changed and verified') }}
+      always:
+        # Only a session this play logged in to. A console found logged in is left as it was.
+        - name: Log out of the device console
+          ansible.netcommon.cli_command:
+            command: "{{ console_logout_command }}"
+            sendonly: true
+          when:
+            - console_path_username is defined
+            - not ansible_check_mode
