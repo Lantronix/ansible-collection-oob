@@ -79,7 +79,7 @@
 - name: Require a gate report from Nautobot
   ansible.builtin.assert:
     that:
-      - _oob_coverage_gate_output is match('\s*\{')
+      - _oob_coverage_gate_output is mapping or _oob_coverage_gate_output is match('\s*\{')
     fail_msg: >-
       Nautobot gate job {{ _oob_coverage_gate_start.json.job_result.id }} returned no report
       (status {{ _oob_coverage_gate_job.json.status.value | default(_oob_coverage_gate_job.json.status | default('unknown')) }}).

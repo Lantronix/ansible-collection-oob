@@ -51,7 +51,8 @@
       - _oob_coverage_gate_start.json.result.id is defined
     fail_msg: >-
       NetBox did not start the gate script (HTTP {{ _oob_coverage_gate_start.status | default('none') }}
-      {{ _oob_coverage_gate_start.json.detail | default(_oob_coverage_gate_start.msg | default('')) }}).
+      {{ _oob_coverage_gate_start.json.detail | default(_oob_coverage_gate_start.json | default(_oob_coverage_gate_start.msg | default(''))) }}).
+      If NetBox holds more than one script named {{ oob_coverage_gate_script }}, set oob_coverage_gate_script to the ID of the one to run.
     quiet: true
 
 - name: Wait for the NetBox gate job

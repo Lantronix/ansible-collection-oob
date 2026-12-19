@@ -42,7 +42,9 @@
 
     - name: Read the coverage report
       ansible.builtin.set_fact:
-        oob_coverage_gate_report: "{{ _oob_coverage_gate_output | from_json }}"
+        # ansible-core before 2.19 turns a JSON string into a dictionary when it stores it.
+        oob_coverage_gate_report: >-
+          {{ _oob_coverage_gate_output if _oob_coverage_gate_output is mapping else _oob_coverage_gate_output | from_json }}
 
     - name: Require a coverage report
       ansible.builtin.assert:
