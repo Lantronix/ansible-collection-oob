@@ -38,7 +38,7 @@ The minimum supported `ansible-core` version is declared in `meta/runtime.yml`.
 
 | Platform | Connection Plugin | API |
 |---|---|---|
-| SLC9000 (firmware R8+) | `lantronix.oob.slc9` | REST API v2 (OpenAPI 3.1.0) |
+| SLC9000 (firmware 9.7.0.2R1 or later) | `lantronix.oob.slc9` | REST API v2 (OpenAPI 3.1.0) |
 | Percepxion 6.12+ | `lantronix.oob.percepxion` | OpenAPI 3.0.1 |
 | SLC 8000, SLC9000, EMG (SSH CLI) | `lantronix.oob.slc` (with `ansible.netcommon.network_cli`) | CLI over SSH |
 
@@ -86,7 +86,7 @@ The minimum supported `ansible-core` version is declared in `meta/runtime.yml`.
 | `lantronix.oob.oob_firmware_audit` | Checks fleet firmware compliance, optionally triggers upgrades |
 | `lantronix.oob.oob_user_management` | Bulk user management across all SLC devices in a smart group |
 | `lantronix.oob.oob_baseline_config` | Enforces baseline hostname, NTP, and syslog config across SLC fleet |
-| `lantronix.oob.oob_coverage_gate` | Stops a change when the devices it touches have no ready console path through an SLC (NetBox or Nautobot console coverage gate) |
+| `lantronix.oob.oob_coverage_gate` | Stops a change when the devices it touches have no ready console path through an SLC (NetBox or Nautobot console coverage gate). Its default ready states require SLC9000 firmware 9.8.0.0 or later |
 | `lantronix.oob.oob_slc_groups` | Keeps directory-mapped custom user groups identical on SLC and EMG console managers, over SSH or through Percepxion, chosen per host |
 
 ## NetBox Integration
@@ -115,7 +115,7 @@ The `lantronix.oob.percepxion_events` event source polls Percepxion and emits an
 
 - a managed device's connection status changes (`percepxion.device.status_changed`, with `data.status`, `data.previous_status` and `data.up`)
 - the device attached to an SLC console port appears, changes, or goes away (`percepxion.port.attached_changed`, with `data.port`, `data.change`, `data.state`, `data.attached_device` and `data.previous`)
-- an SLC console port's discovery state changes, for example from `Managed` to `Disconnected` when a cable is pulled (`percepxion.port.state_changed`, with `data.port`, `data.state`, `data.previous_state` and `data.attached_device`). Watch `states` to get these. The source skips the brief `Identifying` step and a port that retries into the state it already had, and a port with an attached-device change in the same poll gets only that event.
+- an SLC console port's discovery state changes, for example from `Managed` to `Disconnected` when a cable is pulled (`percepxion.port.state_changed`, with `data.port`, `data.state`, `data.previous_state` and `data.attached_device`). Watch `states` to get these; they require SLC9000 firmware 9.8.0.0 or later. The source skips the brief `Identifying` step and a port that retries into the state it already had, and a port with an attached-device change in the same poll gets only that event.
 
 Each event carries the device's Percepxion ID, name, serial number and model in `event.device`, and a stable `event.id`. The first poll records a baseline and emits nothing unless `emit_initial: true`. Port changes are read from each connected SLC's telemetry, one request per SLC per poll; `port_devices` limits which devices are read.
 
@@ -257,6 +257,47 @@ compose:
 ```
 
 Set `LANTRONIX_PERCEPXION_USERNAME` and `LANTRONIX_PERCEPXION_PASSWORD` in the environment, and supply SSH credentials for the console managers through group or host variables (Ansible Vault recommended).
+
+## Reach Devices Through Their Serial Consoles
+
+The `lantronix.oob.console_path` inventory plugin builds hosts from the console cables in NetBox or Nautobot. Each host is a device on an SLC console port, and its address is that port's SSH port on the SLC. Your playbooks then reach the device's command line over its serial console, with no network path to the device.
+
+It reads the console server details that [netbox-lantronix](https://github.com/Lantronix/netbox-lantronix) or [nautobot-app-ssot-lantronix](https://github.com/Lantronix/nautobot-app-ssot-lantronix) keeps current from Percepxion, so one of them must be installed.
+
+```yaml
+# console_path.yml, with NETBOX_URL and NETBOX_TOKEN in the environment
+plugin: lantronix.oob.console_path
+sites: [branch-12]
+```
+
+```yaml
+# group_vars/console_paths.yml
+ansible_user: "{{ vault_slc_user }}"                   # the SLC login
+ansible_password: "{{ vault_slc_password }}"
+console_path_username: "{{ vault_device_user }}"       # only if the device asks for a login
+console_path_password: "{{ vault_device_password }}"
+```
+
+Before you use it:
+
+- Turn on SSH for each console port on the SLC. It's off by default.
+- Record the SLC's SSH host keys for those ports and keep host key checking on, for example `ssh-keyscan -p 3014 slc-01.example.com`. Whoever can edit an SLC's address in NetBox or Nautobot decides where the SLC login is sent.
+- Install the collection for each device's platform, such as `cisco.ios`.
+- If the same devices are also in an inventory that reaches them over the network, set `host_name_suffix`, because this plugin sets `ansible_host` to the SLC.
+
+Two playbooks use this inventory. Both run the console coverage gate first (see the `oob_coverage_gate` role):
+
+| Playbook | What it does |
+|---|---|
+| `lantronix.oob.console_show_version` | Runs one `show` command on each device over its console. Reports and skips devices without a ready console path. Read only |
+| `lantronix.oob.console_gated_change` | Changes devices one at a time over their consoles. Stops before any change if a device has no ready console path, or if the device that answers isn't the one the change is for. Verifies the change, and applies your rollback lines if the check fails |
+
+```bash
+ansible-playbook -i console_path.yml lantronix.oob.console_show_version -e target=edge-sw-01
+ansible-playbook -i console_path.yml lantronix.oob.console_gated_change --check --diff -e @change.yml
+```
+
+The header of `playbooks/console_gated_change.yml` lists its settings and shows a complete `change.yml`. A serial line is slow: reading a large running configuration at 9600 baud takes minutes, so raise `ansible_command_timeout` (180 seconds by default here) if a device needs longer.
 
 ## Percepxion Project and Tenant Scoping
 

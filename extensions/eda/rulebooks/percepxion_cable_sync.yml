@@ -21,6 +21,9 @@
 # rulebook_vars.yml:
 #   percepxion_host: api.percepxion.ai
 #
+# Discovery state changes need SLC9000 firmware 9.8.0.0 or later. On earlier firmware
+# the rulebook still reacts to attached-device and connection status changes.
+#
 # Set only the NetBox or only the Nautobot variables to sync one of them.
 
 - name: Percepxion cable sync

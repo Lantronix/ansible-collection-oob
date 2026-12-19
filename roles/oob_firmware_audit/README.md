@@ -12,7 +12,7 @@ Checks firmware compliance across a Percepxion smart group and optionally trigge
 | Variable | Default | Description |
 |---|---|---|
 | `oob_firmware_audit_smart_group_id` | `""` | Percepxion smart group ID to audit. Required. |
-| `oob_firmware_audit_target_version` | `""` | Target firmware version string (e.g. `9.7.0.0R8`). Required. |
+| `oob_firmware_audit_target_version` | `""` | Target firmware version string (e.g. `9.7.0.2R1`). Required. |
 | `oob_firmware_audit_remediate` | `false` | Set to `true` to trigger upgrades on non-compliant devices. |
 
 ## Example Playbook
@@ -24,6 +24,6 @@ Checks firmware compliance across a Percepxion smart group and optionally trigge
     - role: lantronix.oob.oob_firmware_audit
       vars:
         oob_firmware_audit_smart_group_id: sg-datacenter-slc
-        oob_firmware_audit_target_version: 9.7.0.0R8
+        oob_firmware_audit_target_version: 9.7.0.2R1
         oob_firmware_audit_remediate: false
 ```

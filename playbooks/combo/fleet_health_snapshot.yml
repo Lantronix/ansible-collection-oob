@@ -24,7 +24,7 @@
 #
 # Run (include firmware compliance for a smart group):
 #   ansible-playbook -i inventory.yml playbooks/combo/fleet_health_snapshot.yml \
-#     -e "fw_smart_group_id=sg-456 fw_target_version=9.7.0.0R8"
+#     -e "fw_smart_group_id=sg-456 fw_target_version=9.7.0.2R1"
 
 - name: Fleet health snapshot
   hosts: percepxion_platform

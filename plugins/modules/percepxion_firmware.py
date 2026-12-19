@@ -51,14 +51,14 @@ EXAMPLES = r"""
 - name: Check firmware compliance across a fleet group
   lantronix.oob.percepxion_firmware:
     smart_group_id: grp-001
-    firmware_version: 9.7.0.0R8
+    firmware_version: 9.7.0.2R1
     state: check
   register: result
 
 - name: Update fleet to latest firmware
   lantronix.oob.percepxion_firmware:
     smart_group_id: grp-001
-    firmware_version: 9.8.0.0R1
+    firmware_version: 9.7.0.2R1
     state: update
 """
 

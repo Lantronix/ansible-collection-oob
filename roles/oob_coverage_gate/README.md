@@ -9,6 +9,7 @@ The role runs the console coverage gate (the NetBox script `ConsoleCoverageGate`
 - The console coverage gate in your source of truth:
   - NetBox: the `ConsoleCoverageGate` script from the [netbox-lantronix](https://github.com/Lantronix/netbox-lantronix) plugin, 0.7.0 or later, uploaded under Customization > Scripts.
   - Nautobot: the `AOOB console coverage gate` job from the [nautobot-app-ssot-lantronix](https://github.com/Lantronix/nautobot-app-ssot-lantronix) app, 0.5.0 or later, enabled under Jobs.
+- For the default ready states, SLC9000 firmware 9.8.0.0 or later. `Managed` and `Identified` come from serial port discovery, which that release added.
 - Each device's console port cabled, in NetBox or Nautobot, to the SLC console server port that reaches it.
 - An API token that can view the devices and run the script or job.
 - Device names in the play that match the source of truth, or set `oob_coverage_gate_devices`.
@@ -20,7 +21,7 @@ The role runs the console coverage gate (the NetBox script `ConsoleCoverageGate`
 | `oob_coverage_gate_source` | `netbox` | `netbox` or `nautobot` |
 | `oob_coverage_gate_url` | `NETBOX_URL` / `NAUTOBOT_URL` | Base URL of the source of truth |
 | `oob_coverage_gate_token` | `NETBOX_TOKEN` / `NAUTOBOT_TOKEN` | API token |
-| `oob_coverage_gate_script` | `ConsoleCoverageGate` / `AOOB console coverage gate` | Script or job name, or its ID |
+| `oob_coverage_gate_script` | `ConsoleCoverageGate` / `AOOB console coverage gate` | Script or job name, or its ID. Use the ID when NetBox holds more than one script with that name |
 | `oob_coverage_gate_devices` | hosts in the play | Device names to check. An empty list checks every active device in the filters below |
 | `oob_coverage_gate_site` | `""` | NetBox site (ID or slug) or Nautobot location (ID) |
 | `oob_coverage_gate_roles` | `[]` | Device roles (NetBox ID or slug, Nautobot ID) |

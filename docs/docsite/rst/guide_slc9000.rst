@@ -4,7 +4,7 @@ SLC9000 Guide
 ==============
 
 The ``lantronix.oob`` collection manages Lantronix SLC9000 console servers
-via the device-local REST API v2 (firmware R8+).
+via the device-local REST API v2 (firmware 9.7.0.2R1 or later).
 
 .. contents::
    :local:
@@ -95,8 +95,7 @@ Quick Start
 Firmware Requirements
 ---------------------
 
-SLC9000 REST API v2 requires firmware **R8 or later** (9.7.0.0R8+). Earlier
-firmware does not expose the v2 API endpoints used by this collection.
+This collection supports SLC9000 firmware **9.7.0.2R1 or later**.
 
 Check your firmware version:
 
@@ -109,5 +108,5 @@ Check your firmware version:
 
    - name: Warn if below minimum
      ansible.builtin.debug:
-       msg: "WARNING: R8 firmware required"
-     when: fw.firmware.current_version is version('9.7.0.0R8', '<')
+       msg: "WARNING: firmware 9.7.0.2R1 or later required"
+     when: fw.firmware.current_version is version('9.7.0.2R1', '<')

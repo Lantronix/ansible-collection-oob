@@ -73,11 +73,11 @@ firmware:
     current_firmware_version:
       description: Version running on the active boot bank.
       type: str
-      sample: 9.7.0.0R8
+      sample: 9.7.0.2R1
     alternate_firmware_version:
       description: Version installed on the alternate boot bank.
       type: str
-      sample: 9.6.0.0R5
+      sample: 9.7.0.1R2
     active_bank:
       description: Which bank is currently active.
       type: str

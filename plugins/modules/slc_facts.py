@@ -48,7 +48,7 @@ slc_facts:
     current_firmware_version:
       description: Firmware version running on the active boot bank.
       type: str
-      sample: 9.7.0.0R8
+      sample: 9.7.0.2R1
     bootloader_version:
       description: Bootloader version installed on the device.
       type: str

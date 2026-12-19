@@ -13,8 +13,7 @@ description:
   - The CSRF token is injected on all requests; the server ignores it on GETs.
   - Set C(ansible_host) to the hostname Ansible connects to (TCP target).
     Set C(percepxion_api_host) when the API URL hostname differs from the connection
-    hostname (on-premises split-DNS, load-balancer front ends, or switching between
-    C(api.percepxion.ai) and C(api.gopercepxion.ai) without changing C(ansible_host)).
+    hostname (for example, on-premises split-DNS or load-balancer front ends).
     The C(/api) path prefix is consistent across all Percepxion deployment types.
 options:
   percepxion_api_host:
@@ -25,8 +24,7 @@ options:
       - Override when the TCP connection target (C(ansible_host)) differs from
         the hostname that should appear in API URLs, for example, an on-premises
         Percepxion server reachable by internal IP but requiring its public FQDN
-        for SSL certificate validation, or to point at the demo environment
-        (C(api.gopercepxion.ai)) without changing the inventory host entry.
+        for SSL certificate validation.
     type: str
     required: false
     vars:
@@ -64,8 +62,7 @@ class HttpApi(HttpApiBase):
 
         Uses percepxion_api_host when set; falls back to ansible_host.
         This allows the TCP connection target to differ from the API URL hostname
-        (on-premises split-DNS, load-balancer front ends, or switching between
-        api.percepxion.ai and api.gopercepxion.ai without changing ansible_host).
+        (on-premises split-DNS or load-balancer front ends, for example).
         """
         api_host = self.get_option("percepxion_api_host")
         return api_host if api_host else self.connection.get_option("host")

@@ -148,10 +148,10 @@ class SLC9Client:
     def set_system_identity(self, hostname=None, description=None):
         """POST /system/identity -- update hostname or description.
 
-        R21 requires rack_row, rack_cluster, and rack in every POST even when
+        Current firmware requires rack_row, rack_cluster, and rack in every POST even when
         only setting hostname. Fetch current identity first and merge fields.
 
-        R21 also wraps validation errors in HTTP 200 bodies (status: 400).
+        It also wraps validation errors in HTTP 200 bodies (status: 400).
         Detect and raise those explicitly.
 
         The device reloads a subsystem after applying identity changes, which
@@ -326,9 +326,8 @@ class SLC9Client:
     def post_config_batch(self, commands):
         """POST /config/batch -- execute a list of CLI config commands.
 
-        The API schema (R17+) requires commands as a newline-separated string,
-        not a JSON array. R20 silently accepted arrays; R21 returns INVALID_JSON
-        for arrays. The request goes out in one write (see _post_one_record).
+        The API requires commands as a newline-separated string,
+        not a JSON array, which it rejects with INVALID_JSON. The request goes out in one write (see _post_one_record).
 
         Some commands restart a device service and close the HTTP connection
         (e.g. port name changes, or a mode change on the interface in use). That

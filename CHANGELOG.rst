@@ -4,6 +4,49 @@ Changelog
 
 .. contents:: Topics
 
+v1.8.0
+======
+
+Release Summary
+---------------
+
+Reach and change devices through their SLC serial consoles, with the console
+cables in NetBox or Nautobot as the inventory.
+
+New Plugins
+-----------
+
+Inventory
+~~~~~~~~~
+
+- ``lantronix.oob.console_path`` - Reach devices through their SLC console ports,
+  from NetBox or Nautobot console cables.
+
+New Playbooks
+-------------
+
+- ``lantronix.oob.console_show_version`` - Read a device's version, or run another
+  show command, over its serial console.
+- ``lantronix.oob.console_gated_change`` - Change a device over its serial console,
+  only on a ready console path, with a check of the device's hostname, a verify
+  step and a rollback.
+
+Minor Changes
+-------------
+
+- ``lantronix.oob.oob_coverage_gate``: when NetBox refuses to start the gate
+  script, the error now includes NetBox's reason.
+- Documentation names SLC9000 firmware 9.7.0.2R1 as the minimum supported version.
+- Documentation states that discovery states, used by the ``states`` watch of
+  ``lantronix.oob.percepxion_events`` and by the default ready states of
+  ``lantronix.oob.oob_coverage_gate``, require SLC9000 firmware 9.8.0.0 or later.
+
+Bugfixes
+--------
+
+- ``lantronix.oob.oob_coverage_gate``: reading the gate's report failed on
+  ansible-core before 2.19.
+
 v1.7.0
 ======
 

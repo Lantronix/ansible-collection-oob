@@ -141,7 +141,7 @@ class HttpApi(HttpApiBase):
             raise ConnectionError("SLC9000: forbidden (403). User lacks rights for this endpoint.")
         if exc.code == 404:
             raise ConnectionError(
-                "SLC9000: endpoint not found (404). Verify firmware supports API v2 (requires R7+)."
+                "SLC9000: endpoint not found (404). Verify firmware supports API v2 (SLC9000 firmware 9.7.0.2R1 or later)."
             )
         return False
 
