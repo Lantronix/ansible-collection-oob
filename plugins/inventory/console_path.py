@@ -25,6 +25,11 @@ notes:
     port. Set them in group variables for C(console_paths). The plugin never reads or outputs them.
   - When a device asks for its own login on the console, set C(console_path_username) and
     C(console_path_password) as well. A console that is already logged in works with or without them.
+  - Turn off Show Lines on Connecting on the SLC for each console port, for example
+    C(set deviceport port 1-16 showlines disable). With it on, the SLC replays recent console output to each new
+    session, and an old error in that output stops the play.
+  - The device login must land in privileged mode. If the device needs an enable password, also set
+    C(ansible_become=true), C(ansible_become_method=enable) and C(ansible_become_password).
   - Whoever can edit an SLC's address in the source of truth decides where the SLC login is sent. Keep SSH host
     key checking on and record each SLC's host key for the console SSH ports you use.
   - The inventory says where a console path is cabled, not whether it works now. Run the

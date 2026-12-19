@@ -281,6 +281,8 @@ console_path_password: "{{ vault_device_password }}"
 Before you use it:
 
 - Turn on SSH for each console port on the SLC. It's off by default.
+- Turn off **Show Lines on Connecting** for each console port, for example `set deviceport port 1-16 showlines disable`. With it on, the SLC replays recent console output to each new session, and an old error in that output stops the play.
+- Use a device login that lands in privileged mode. If the device needs an enable password, also set `ansible_become: true`, `ansible_become_method: enable` and `ansible_become_password`.
 - Record the SLC's SSH host keys for those ports and keep host key checking on, for example `ssh-keyscan -p 3014 slc-01.example.com`. Whoever can edit an SLC's address in NetBox or Nautobot decides where the SLC login is sent.
 - Install the collection for each device's platform, such as `cisco.ios`.
 - If the same devices are also in an inventory that reaches them over the network, set `host_name_suffix`, because this plugin sets `ansible_host` to the SLC.
