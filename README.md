@@ -4,23 +4,58 @@ Manage Lantronix Out-of-Band infrastructure from Ansible. The `lantronix.oob` co
 
 ## Installation
 
-Install from Red Hat Ansible Automation Hub with the `ansible-galaxy` command-line tool:
+The collection is available from Red Hat Ansible Automation Hub and from Ansible Galaxy.
+
+### From Red Hat Ansible Automation Hub
+
+Use Automation Hub if you have a Red Hat Ansible Automation Platform subscription. It provides the Red Hat certified collection.
+
+1. Add Automation Hub to your `ansible.cfg`:
+
+    ```ini
+    [galaxy]
+    server_list = automation_hub
+
+    [galaxy_server.automation_hub]
+    url = https://console.redhat.com/api/automation-hub/content/published/
+    auth_url = https://sso.redhat.com/auth/realms/redhat-external/protocol/openid-connect/token
+    ```
+
+2. Load an API token from [Automation Hub](https://console.redhat.com/ansible/automation-hub/token) and set it in your environment:
+
+    ```bash
+    export ANSIBLE_GALAXY_SERVER_AUTOMATION_HUB_TOKEN=<your token>
+    ```
+
+3. Install the collection:
+
+    ```bash
+    ansible-galaxy collection install lantronix.oob
+    ```
+
+### From Ansible Galaxy
+
+No subscription or token is needed. `ansible-galaxy` uses Ansible Galaxy unless your `ansible.cfg` names other servers:
 
 ```bash
 ansible-galaxy collection install lantronix.oob
 ```
 
-Or add it to a `requirements.yml` file and run `ansible-galaxy collection install -r requirements.yml`:
+### With a requirements file
+
+Add the collection to a `requirements.yml` file and run `ansible-galaxy collection install -r requirements.yml`:
 
 ```yaml
 collections:
   - name: lantronix.oob
 ```
 
+### Specific versions and upgrades
+
 To install a specific version, or upgrade to the latest release:
 
 ```bash
-ansible-galaxy collection install lantronix.oob:==1.7.0
+ansible-galaxy collection install lantronix.oob:==1.8.0
 ansible-galaxy collection install lantronix.oob --upgrade
 ```
 

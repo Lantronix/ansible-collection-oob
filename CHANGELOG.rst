@@ -39,6 +39,8 @@ Minor Changes
 - ``lantronix.oob.oob_coverage_gate``: the error and the documentation name the
   permission to view jobs, which NetBox 4.7.4 and later require to read the
   gate's result.
+- README: the installation section covers Red Hat Ansible Automation Hub,
+  including the server settings and API token it needs, and Ansible Galaxy.
 - Documentation names SLC9000 firmware 9.7.0.2R1 as the minimum supported version.
 - Documentation states that discovery states, used by the ``states`` watch of
   ``lantronix.oob.percepxion_events`` and by the default ready states of
