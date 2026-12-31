@@ -10,6 +10,11 @@ MOCK_COMPARE = {"diff": "- set hostname old\n+ set hostname slc9k-lab"}
 MOCK_BATCH_RESULT = {"status": 200, "code": "SUCCESS", "message": ["Configuration updated successfully."]}
 
 
+class MOCK_FACTORY(object):
+    """Error post_config_batch raises in run_module, or None."""
+    error = None
+
+
 def run_module(params, check_mode=False):
     with patch("ansible_collections.lantronix.oob.plugins.modules.slc_config.AnsibleModule") as mock_mod:
         with patch("ansible_collections.lantronix.oob.plugins.modules.slc_config.Connection") as mock_conn_cls:
@@ -19,6 +24,7 @@ def run_module(params, check_mode=False):
                 instance.compare_config.return_value = MOCK_COMPARE
                 instance.save_config.return_value = {}
                 instance.post_config_batch.return_value = MOCK_BATCH_RESULT
+                instance.post_config_batch.side_effect = MOCK_FACTORY.error
                 mock_cls.return_value = instance
 
                 mock_conn = MagicMock()
@@ -166,3 +172,16 @@ def test_batch_all_supported_no_warning():
     m, client, mock_cls = run_module({"action": "batch", "commands": ["set hostname a", "connect global x"]})
     assert m.exit_json.call_args[1]["unsupported_commands"] == []
     m.warn.assert_not_called()
+
+
+def test_batch_fails_and_lists_the_commands_the_device_refused():
+    from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import BatchCommandError
+    failures = [{"command": "set ntp server 192.0.2.10", "output": "Unknown parameter: 'server'"}]
+    reply = {"status": 200, "code": "SUCCESS", "message": ["Unknown parameter: 'server'"]}
+    with patch.object(MOCK_FACTORY, "error", BatchCommandError(failures, reply)):
+        m, client, mock_cls = run_module({"action": "batch", "commands": ["set ntp server 192.0.2.10"]})
+    kwargs = m.fail_json.call_args[1]
+    assert kwargs["failed_commands"] == failures
+    assert kwargs["result"] == reply
+    assert "set ntp server 192.0.2.10" in kwargs["msg"]
+    m.exit_json.assert_not_called()

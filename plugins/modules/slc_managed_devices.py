@@ -12,7 +12,8 @@ author:
   - Lantronix Product Team (@lantronix)
 description:
   - Returns the list of devices discovered on SLC9000 serial ports via GET /managed_devices.
-  - Which devices the list includes depends on the firmware release.
+  - The list holds the SLC's managed device records, which can include devices that are no longer
+    attached. M(lantronix.oob.slc_device_ports) shows what each port has now.
   - This is a read-only module. Device management state is controlled via the
     SLC9000 web UI or CLI.
 options:

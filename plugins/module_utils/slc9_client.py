@@ -45,6 +45,67 @@ def batch_unsupported_lines(commands):
     return bad
 
 
+# How the SLC command line starts a line that refuses a command.
+CLI_ERROR = re.compile(
+    r"^(Unknown parameter: |Missing value for parameter |Incomplete Command|Invalid |Error: )",
+    re.MULTILINE,
+)
+
+
+class BatchCommandError(AnsibleLantronixError):
+    """The device ran a batch, and one or more of its commands were refused.
+
+    failures lists each refused command with the text the device printed for it.
+    result is the device's whole response. The other commands took effect.
+    """
+
+    def __init__(self, failures, result):
+        self.failures = failures
+        self.result = result
+        super(BatchCommandError, self).__init__(
+            "The SLC refused {0} command(s) in the batch: {1}. The other commands in the batch "
+            "took effect.".format(
+                len(failures),
+                "; ".join("'{0}': {1}".format(f["command"], f["output"]) for f in failures)))
+
+
+def batch_command_failures(commands, result):
+    """Commands the device refused, from a batch response that reports success overall.
+
+    The response holds one entry of printed text per command. Firmware that returns a
+    single confirmation instead gives nothing to check, so the list is empty.
+    """
+    sent = [c.strip() for c in commands if c.strip()]
+    message = result.get("message") if isinstance(result, dict) else None
+    if not isinstance(message, list) or len(message) != len(sent):
+        return []
+    return [
+        {"command": cmd, "output": text.strip()}
+        for cmd, text in zip(sent, message)
+        if isinstance(text, str) and CLI_ERROR.search(text)
+    ]
+
+
+def firmware_number(version):
+    """A firmware version as a list of numbers, for comparing: 9.8.0.0R19 -> [9, 8, 0, 0, 19]."""
+    return [int(n) for n in re.findall(r"\d+", version or "")]
+
+
+def parse_update_status(text):
+    """The /firmware/update_status body when it isn't valid JSON.
+
+    While an update runs, and after it until the unit reboots, SLC firmware puts the update
+    log lines in the message list without quotes.
+    """
+    status = re.search(r'"status"\s*:\s*"([^"]*)"', text)
+    body = re.search(r'"message"\s*:\s*\[(.*)\]', text, re.DOTALL)
+    lines = [line.strip().rstrip(",").strip('"') for line in (body.group(1).splitlines() if body else [])]
+    return {
+        "status": status.group(1) if status else "unknown",
+        "message": [line for line in lines if line],
+    }
+
+
 def parse_network_port_states(commands):
     """Parse 'set network port N state ...' lines from a /config/commands export.
 
@@ -235,7 +296,15 @@ class SLC9Client:
 
     def get_firmware_update_status(self):
         """GET /firmware/update_status -- ongoing update progress."""
-        return self._get("/firmware/update_status")
+        try:
+            resp = self.session.get(self._url("/firmware/update_status"))
+            resp.raise_for_status()
+        except requests.HTTPError as exc:
+            raise_for_http_error(exc)
+        try:
+            return resp.json()
+        except ValueError:
+            return parse_update_status(resp.text)
 
     def trigger_firmware_update(self, file_url, md5_key, reboot_after_update=False, description=""):
         """POST /firmware/update -- start a firmware update from URL.
@@ -341,7 +410,8 @@ class SLC9Client:
         success when a command demonstrably never applied.
 
         Also detect body-embedded errors (HTTP 200 with status >= 400 in the
-        body), which the firmware uses for validation failures.
+        body), which the firmware uses for validation failures, and commands the
+        device refused inside a batch it reports as successful (BatchCommandError).
         """
         command_list = commands if isinstance(commands, list) else commands.splitlines()
         body = "\n".join(command_list)
@@ -370,6 +440,9 @@ class SLC9Client:
             if code == 404:
                 raise AnsibleLantronixNotFoundError(msg)
             raise AnsibleLantronixError(msg)
+        failures = batch_command_failures(command_list, result)
+        if failures:
+            raise BatchCommandError(failures, result)
         return result
 
     def _confirm_after_drop(self, command_list):
@@ -399,6 +472,12 @@ class SLC9Client:
     def factory_reset(self):
         """POST /config/factory_reset -- reset device to factory defaults."""
         return self._post("/config/factory_reset")
+
+    # --- Security chip (TPM) ---
+
+    def get_tpm_status(self):
+        """GET /tpm/status -- security chip health and encrypted storage state."""
+        return self._get("/tpm/status")
 
     # --- System actions ---
 

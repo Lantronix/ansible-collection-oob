@@ -2,28 +2,32 @@ from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
 from unittest.mock import patch, MagicMock
+
+import pytest
 from ansible_collections.lantronix.oob.plugins.modules import slc_device_ports
 
 MOCK_PORTS = {
     "ports": [
-        {"id": "port1", "name": "Port 1", "type": "serial", "baud_rate": 9600},
-        {"id": "port2", "name": "Port 2", "type": "serial", "baud_rate": 115200},
+        {"id": 1, "name": "Port-01", "type": "rj45", "status": "Idle", "discovery_state": "Managed"},
+        {"id": 2, "name": "Port-02", "type": "rj45", "status": "Idle", "discovery_state": "Quarantine"},
+        {"id": 12, "name": "Port-12", "type": "rj45", "status": "Idle", "discovery_state": "Error"},
     ]
 }
 
 MOCK_CONNECTIONS = {
-    "connections": [
-        {"port_id": "port1", "status": "active", "user": "netops"},
+    "list": [
+        {"id": 2, "description": "Console Port to Command Line", "status": "connected (waiting)"},
     ]
 }
 
 
-def run_module(params, check_mode=False):
+def run_module(params, check_mode=False, ports=None):
+    params = dict({"held_only": False}, **params)
     with patch("ansible_collections.lantronix.oob.plugins.modules.slc_device_ports.AnsibleModule") as mock_mod:
         with patch("ansible_collections.lantronix.oob.plugins.modules.slc_device_ports.Connection") as mock_conn_cls:
             with patch("ansible_collections.lantronix.oob.plugins.modules.slc_device_ports.SLC9Client") as mock_cls:
                 instance = MagicMock()
-                instance.get_ports.return_value = MOCK_PORTS
+                instance.get_ports.return_value = ports or MOCK_PORTS
                 instance.get_connections.return_value = MOCK_CONNECTIONS
                 mock_cls.return_value = instance
 
@@ -47,16 +51,29 @@ def test_returns_all_ports_when_no_filter():
     m, client, mock_cls = run_module({"port_id": None, "gather_connections": False})
     kwargs = m.exit_json.call_args[1]
     assert kwargs["changed"] is False
-    assert len(kwargs["ports"]) == 2
+    assert len(kwargs["ports"]) == 3
     client.get_ports.assert_called_once()
 
 
-def test_filters_to_single_port():
-    m, client, mock_cls = run_module({"port_id": "port1", "gather_connections": False})
+@pytest.mark.parametrize("port_id, expected", [("1", 1), ("port1", 1), ("Port-01", 1), ("12", 12)])
+def test_filters_to_single_port(port_id, expected):
+    m, client, mock_cls = run_module({"port_id": port_id, "gather_connections": False})
     kwargs = m.exit_json.call_args[1]
     assert kwargs["changed"] is False
-    assert len(kwargs["ports"]) == 1
-    assert kwargs["ports"][0]["id"] == "port1"
+    assert [p["id"] for p in kwargs["ports"]] == [expected]
+
+
+def test_held_only_keeps_ports_that_wait_for_a_review():
+    m, client, mock_cls = run_module({"port_id": None, "gather_connections": False, "held_only": True})
+    assert [p["id"] for p in m.exit_json.call_args[1]["ports"]] == [2, 12]
+
+
+def test_held_only_names_the_firmware_it_needs():
+    old = {"ports": [{"id": 1, "status": "Idle"}]}
+    m, client, mock_cls = run_module(
+        {"port_id": None, "gather_connections": False, "held_only": True}, ports=old)
+    assert "9.8.0.0 or later" in m.fail_json.call_args[1]["msg"]
+    m.exit_json.assert_not_called()
 
 
 def test_includes_connections_when_requested():

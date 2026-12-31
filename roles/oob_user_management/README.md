@@ -1,6 +1,8 @@
 # oob_user_management
 
-Manages local user accounts across SLC9000 devices. Applies a defined user list idempotently, adding, updating, or removing accounts as needed.
+Sets the password of the `sysadmin` account across SLC9000 devices.
+
+The SLC9000 REST API manages only the `sysadmin` account. The role stops with a message, and changes nothing, if the list holds another user. For access through a directory (LDAP, RADIUS or TACACS+), use the `lantronix.oob.oob_slc_groups` role to keep the matching groups the same on every console manager.
 
 ## Requirements
 
@@ -11,8 +13,10 @@ Manages local user accounts across SLC9000 devices. Applies a defined user list 
 
 | Variable | Default | Description |
 |---|---|---|
-| `oob_user_management_users` | `[]` | List of user objects to manage. Each entry supports `username`, `password`, `role` (`user` or `admin`), and `state` (`present` or `absent`). |
+| `oob_user_management_users` | `[]` | One entry with `username: sysadmin` and its new `password`. |
 | `oob_user_management_target_group` | `""` | Optional label for the target device group. Informational only. |
+
+The password change always reports `changed`, because the API can't tell whether the password is already set. Change `ansible_password` for these hosts afterwards.
 
 ## Example Playbook
 
@@ -23,14 +27,6 @@ Manages local user accounts across SLC9000 devices. Applies a defined user list 
     - role: lantronix.oob.oob_user_management
       vars:
         oob_user_management_users:
-          - username: netops
-            password: "{{ vault_netops_password }}"
-            role: admin
-            state: present
-          - username: readonly
-            password: "{{ vault_readonly_password }}"
-            role: user
-            state: present
-          - username: olduser
-            state: absent
+          - username: sysadmin
+            password: "{{ vault_new_sysadmin_password }}"
 ```

@@ -17,9 +17,18 @@ description:
     C(slc_config) using batch CLI commands.
 options:
   port_id:
-    description: Filter results to a single port by its identifier (e.g. C(port1)).
-      When omitted, all ports are returned.
+    description:
+      - Return only this port, by number, for example C(3). C(port3) also works.
+      - When omitted, all ports are returned.
     type: str
+  held_only:
+    description:
+      - When C(true), return only the ports that serial discovery holds in C(Quarantine) or
+        C(Error). Those ports wait for someone to review them on the SLC.
+      - Requires SLC9000 firmware 9.8.0.0 or later.
+    type: bool
+    default: false
+    version_added: "1.8.0"
   gather_connections:
     description: When C(true), also return active port connections from GET /connections.
     type: bool
@@ -33,8 +42,13 @@ EXAMPLES = r"""
 
 - name: Inspect a single port
   lantronix.oob.slc_device_ports:
-    port_id: port1
+    port_id: 1
   register: result
+
+- name: List ports that wait for a review
+  lantronix.oob.slc_device_ports:
+    held_only: true
+  register: held
 
 - name: Gather ports and active connections
   lantronix.oob.slc_device_ports:
@@ -49,10 +63,44 @@ EXAMPLES = r"""
 
 RETURN = r"""
 ports:
-  description: List of port configuration entries. Filtered to one entry when C(port_id) is set.
+  description:
+    - List of ports with their signals, counters and status. Filtered to one entry when
+      C(port_id) is set.
+    - SLC9000 firmware 9.8.0.0 and later add the C(discovery_) fields. The device writes the
+      text C(null) for a value it doesn't have.
   returned: always
   type: list
   elements: dict
+  contains:
+    id:
+      description: Port number.
+      type: int
+      sample: 3
+    name:
+      description: Port name.
+      type: str
+      sample: edge-switch-01
+    status:
+      description: Current use of the port, for example C(Idle), C(Direct to SSH) or C(Managed).
+      type: str
+      sample: Idle
+    discovery_state:
+      description:
+        - What serial discovery reports for the port, for example C(Disconnected), C(Identified),
+          C(Unidentified), C(Managed), C(Quarantine) or C(Error). C(User Driven) means that
+          discovery is off.
+        - C(Unidentified) is normal for servers, PDUs and other devices that discovery does not
+          classify.
+      type: str
+      sample: Managed
+    discovery_event:
+      description: Reason for a C(Authenticating), C(Quarantine) or C(Error) state.
+      type: str
+      sample: "null"
+    md_name:
+      description: Name of the managed device on the port.
+      type: str
+      sample: edge-switch-01
 connections:
   description: List of active port connections. Only present when C(gather_connections=true).
   returned: when gather_connections is true
@@ -66,10 +114,23 @@ from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import S
 from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
 
 
+HELD_STATES = ("Quarantine", "Error")
+HELD_ONLY_MIN_FIRMWARE = "9.8.0.0"
+
+
+def _port_key(value):
+    """'3', 'port3' and 3 all name port 3."""
+    text = str(value).strip().lower()
+    if text.startswith("port"):
+        text = text[4:].lstrip("-_ ")
+    return text.lstrip("0") or text
+
+
 def main():
     module = AnsibleModule(
         argument_spec=dict(
             port_id=dict(type="str"),
+            held_only=dict(type="bool", default=False),
             gather_connections=dict(type="bool", default=False),
         ),
         supports_check_mode=True,
@@ -87,7 +148,14 @@ def main():
 
     port_id = module.params.get("port_id")
     if port_id:
-        ports = [p for p in ports if p.get("id") == port_id]
+        ports = [p for p in ports if _port_key(p.get("id")) == _port_key(port_id)]
+
+    if module.params["held_only"]:
+        if ports and not any("discovery_state" in p for p in ports):
+            module.fail_json(msg="held_only requires SLC9000 firmware {0} or later; this unit reports no "
+                                 "discovery state for its ports.".format(HELD_ONLY_MIN_FIRMWARE))
+            return
+        ports = [p for p in ports if p.get("discovery_state") in HELD_STATES]
 
     result = dict(changed=False, ports=ports)
 
@@ -96,7 +164,7 @@ def main():
             conn_result = client.get_connections()
         except AnsibleLantronixError as exc:
             module.fail_json(msg=str(exc))
-        result["connections"] = conn_result.get("connections", [])
+        result["connections"] = conn_result.get("list", [])
 
     module.exit_json(**result)
 

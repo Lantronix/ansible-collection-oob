@@ -7,7 +7,8 @@
 #   2. Set hostname and description
 #   3. Configure the management interface (static IP or DHCP)
 #   4. Apply baseline NTP and syslog settings via batch CLI commands
-#   5. Save the running configuration to persistent storage
+#
+# The SLC stores each change as it is applied, so there is no save step.
 #
 # Why not use the oob_baseline_config role instead?
 #   The role is designed for fleet-wide enforcement across many devices. This
@@ -43,6 +44,7 @@
     netmask: "255.255.255.0"     # Ignored when use_dhcp=true
 
     # ---- Baseline config (applied via batch CLI commands) ----
+    # Up to 6 servers.
     ntp_servers:
       - "0.pool.ntp.org"
       - "1.pool.ntp.org"
@@ -106,21 +108,19 @@
         action: batch
         commands: >-
           {{
-            (ntp_servers | map('regex_replace', '^', 'set ntp server ') | list) +
-            (['set logging host ' + syslog_host] if syslog_host | length > 0 else [])
+            (['set ntp state enable sync poll poll local ' + (ntp_options | trim)]
+             if ntp_servers | length > 0 else []) +
+            (['set services syslogserver1 ' + syslog_host] if syslog_host | length > 0 else [])
           }}
+      vars:
+        ntp_options: >-
+          {% for server in ntp_servers %} localserver{{ loop.index }} {{ server }}{% endfor %}
       register: batch_result
       when: ntp_servers | length > 0 or syslog_host | length > 0
 
     - name: Confirm batch apply
       ansible.builtin.debug:
         msg: "Baseline config applied (changed={{ batch_result.changed | default(false) }})"
-
-    # ---- Step 5: Save configuration ----
-    - name: "Step 5: Save running configuration to persistent storage"
-      lantronix.oob.slc_config:
-        action: save
-      register: save_result
 
     - name: Onboarding complete
       ansible.builtin.debug:
@@ -130,5 +130,5 @@
           interface={{ management_interface }},
           ip={{ static_ip if not (use_dhcp | bool) else 'dhcp' }},
           ntp={{ ntp_servers | join(', ') }},
-          syslog={{ syslog_host if syslog_host | length > 0 else 'not configured' }},
-          config saved={{ save_result.changed }}
+          syslog={{ syslog_host if syslog_host | length > 0 else 'not configured' }}.
+          The SLC stored each change as it was applied.

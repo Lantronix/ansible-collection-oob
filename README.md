@@ -1,14 +1,10 @@
 # lantronix.oob Ansible Collection
 
-Manage Lantronix Out-of-Band infrastructure from Ansible. The `lantronix.oob` collection provides 23 active modules covering SLC9000 device configuration and Percepxion fleet management, the only Ansible collection that automates the full OOB infrastructure stack, not just the appliance.
+Manage Lantronix Out-of-Band infrastructure from Ansible. The `lantronix.oob` collection provides 24 active modules covering SLC9000 device configuration and Percepxion fleet management, the only Ansible collection that automates the full OOB infrastructure stack, not just the appliance.
 
 ## Installation
 
-The collection is available from Red Hat Ansible Automation Hub and from Ansible Galaxy.
-
-### From Red Hat Ansible Automation Hub
-
-Use Automation Hub if you have a Red Hat Ansible Automation Platform subscription. It provides the Red Hat certified collection.
+Install the Red Hat certified collection from Red Hat Ansible Automation Hub. You need a Red Hat Ansible Automation Platform subscription.
 
 1. Add Automation Hub to your `ansible.cfg`:
 
@@ -32,14 +28,6 @@ Use Automation Hub if you have a Red Hat Ansible Automation Platform subscriptio
     ```bash
     ansible-galaxy collection install lantronix.oob
     ```
-
-### From Ansible Galaxy
-
-No subscription or token is needed. `ansible-galaxy` uses Ansible Galaxy unless your `ansible.cfg` names other servers:
-
-```bash
-ansible-galaxy collection install lantronix.oob
-```
 
 ### With a requirements file
 
@@ -84,13 +72,14 @@ The minimum supported `ansible-core` version is declared in `meta/runtime.yml`.
 | Module | What it does |
 |---|---|
 | `lantronix.oob.slc_facts` | Gather hardware/firmware/status facts |
-| `lantronix.oob.slc_users` | Manage local user accounts |
+| `lantronix.oob.slc_users` | Read the sysadmin account and set its password |
 | `lantronix.oob.slc_network` | Set ethernet interfaces to DHCP or a static IPv4 address |
-| `lantronix.oob.slc_system` | Manage hostname, NTP, timezone, reboot |
-| `lantronix.oob.slc_device_ports` | Query serial/console port configuration |
+| `lantronix.oob.slc_system` | Set the hostname and description, reboot |
+| `lantronix.oob.slc_device_ports` | Query serial console ports, their status and connections. `held_only`, for ports that wait for a discovery review, requires SLC9000 firmware 9.8.0.0 or later |
 | `lantronix.oob.slc_firmware` | Check firmware version, trigger upgrades |
-| `lantronix.oob.slc_config` | Back up the running config, apply batch commands, save config |
+| `lantronix.oob.slc_config` | Back up the running config, apply batch commands |
 | `lantronix.oob.slc_managed_devices` | Query devices connected via serial ports |
+| `lantronix.oob.slc_tpm_info` | Read security chip (TPM) health and encrypted storage state. Requires SLC9000 firmware 9.8.0.0 or later |
 | `lantronix.oob.slc_groups` | Keep custom user groups (ports and rights for directory-mapped access) identical on SLC 8000, SLC9000 and EMG console managers over SSH, including delete |
 
 ### Percepxion Fleet Modules
@@ -119,7 +108,7 @@ The minimum supported `ansible-core` version is declared in `meta/runtime.yml`.
 |---|---|
 | `lantronix.oob.oob_fleet_inventory` | Queries Percepxion and generates a dynamic Ansible inventory |
 | `lantronix.oob.oob_firmware_audit` | Checks fleet firmware compliance, optionally triggers upgrades |
-| `lantronix.oob.oob_user_management` | Bulk user management across all SLC devices in a smart group |
+| `lantronix.oob.oob_user_management` | Sets the sysadmin password across SLC9000 devices |
 | `lantronix.oob.oob_baseline_config` | Enforces baseline hostname, NTP, and syslog config across SLC fleet |
 | `lantronix.oob.oob_coverage_gate` | Stops a change when the devices it touches have no ready console path through an SLC (NetBox or Nautobot console coverage gate). Its default ready states require SLC9000 firmware 9.8.0.0 or later |
 | `lantronix.oob.oob_slc_groups` | Keeps directory-mapped custom user groups identical on SLC and EMG console managers, over SSH or through Percepxion, chosen per host |
@@ -229,7 +218,7 @@ slc_devices:
 
     - name: Show firmware and model
       ansible.builtin.debug:
-        msg: "{{ inventory_hostname }}, {{ result.slc_facts.model }} running {{ result.slc_facts.firmware_version }}"
+        msg: "{{ inventory_hostname }}, {{ result.slc_facts.model }} running {{ result.slc_facts.current_firmware_version }}"
 ```
 
 ### Percepxion
@@ -257,12 +246,14 @@ percepxion:
   tasks:
     - name: Run firmware compliance report
       lantronix.oob.percepxion_firmware:
-        state: report
+        state: check
+        smart_group_id: "{{ smart_group_id }}"
+        firmware_version: 9.8.0.0R19
       register: audit
 
     - name: Show non-compliant devices
       ansible.builtin.debug:
-        msg: "Non-compliant: {{ audit.firmware_report.non_compliant | map(attribute='device_name') | list }}"
+        msg: "Non-compliant: {{ audit.non_compliant_devices | map(attribute='device_name') | list }}"
 ```
 
 ## Connection Plugins

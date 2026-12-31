@@ -13,8 +13,8 @@ Enforces baseline hostname, NTP, and syslog configuration across SLC9000 devices
 | Variable | Default | Description |
 |---|---|---|
 | `oob_baseline_config_hostname` | `""` | Hostname to set on the device. Skipped if empty. |
-| `oob_baseline_config_ntp_servers` | `[]` | List of NTP server addresses to configure. |
-| `oob_baseline_config_syslog_host` | `""` | Syslog server address. Skipped if empty. |
+| `oob_baseline_config_ntp_servers` | `[]` | Up to 6 NTP server addresses. The role turns NTP on, polls these servers, and sets them as local servers 1 to 6 in order. Skipped if empty. |
+| `oob_baseline_config_syslog_host` | `""` | Syslog server address, set as syslog server 1. Skipped if empty. |
 
 ## Example Playbook
 
@@ -26,7 +26,7 @@ Enforces baseline hostname, NTP, and syslog configuration across SLC9000 devices
       vars:
         oob_baseline_config_hostname: dc1-slc9k-01
         oob_baseline_config_ntp_servers:
-          - 192.168.1.10
-          - 192.168.1.11
-        oob_baseline_config_syslog_host: 192.168.1.50
+          - 192.0.2.10
+          - 192.0.2.11
+        oob_baseline_config_syslog_host: 192.0.2.50
 ```

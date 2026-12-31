@@ -11,7 +11,9 @@ Release Summary
 ---------------
 
 Reach and change devices through their SLC serial consoles, with the console
-cables in NetBox or Nautobot as the inventory.
+cables in NetBox or Nautobot as the inventory. Checked against SLC9000 firmware
+9.8.0.0R19, with fixes for roles, playbooks and modules that did not do what they
+reported.
 
 New Plugins
 -----------
@@ -21,6 +23,12 @@ Inventory
 
 - ``lantronix.oob.console_path`` - Reach devices through their SLC console ports,
   from NetBox or Nautobot console cables.
+
+New Modules
+-----------
+
+- ``lantronix.oob.slc_tpm_info`` - Read the security chip (TPM) state of an SLC9000.
+  Requires SLC9000 firmware 9.8.0.0 or later.
 
 New Playbooks
 -------------
@@ -39,8 +47,15 @@ Minor Changes
 - ``lantronix.oob.oob_coverage_gate``: the error and the documentation name the
   permission to view jobs, which NetBox 4.7.4 and later require to read the
   gate's result.
-- README: the installation section covers Red Hat Ansible Automation Hub,
-  including the server settings and API token it needs, and Ansible Galaxy.
+- ``lantronix.oob.slc_device_ports``: new ``held_only`` option returns the ports
+  that serial discovery holds in Quarantine or Error. Requires SLC9000 firmware
+  9.8.0.0 or later. The return values describe the discovery fields.
+- ``lantronix.oob.slc_config``: ``action=batch`` now fails when the device refuses
+  a command, and lists it in ``failed_commands``. Before, the module reported
+  success, because the device does. The documentation says that ``action=save`` has
+  no effect: the SLC stores each change as it is applied.
+- README: the installation section covers the Red Hat Ansible Automation Hub server
+  settings and API token.
 - Documentation names SLC9000 firmware 9.7.0.2R1 as the minimum supported version.
 - Documentation states that discovery states, used by the ``states`` watch of
   ``lantronix.oob.percepxion_events`` and by the default ready states of
@@ -49,6 +64,25 @@ Minor Changes
 Bugfixes
 --------
 
+- ``lantronix.oob.oob_baseline_config`` role: NTP and syslog were never configured.
+  The role sent commands the SLC does not have, and reported success. It now turns on
+  NTP with up to 6 servers and sets syslog server 1. The
+  ``combo/day1_slc_onboarding.yml``, ``slc/slc_config.yml`` and
+  ``percepxion/percepxion_config.yml`` playbooks had the same commands.
+- ``lantronix.oob.oob_user_management`` role: failed on every run, because it passed
+  options that ``slc_users`` does not have. It now sets the ``sysadmin`` password, the
+  only local account the REST API manages, and stops with a message for other users.
+- ``lantronix.oob.lockdown`` playbook: ended no SLC sessions, because it read the
+  session list under the wrong name, and its command to turn off the web UI did not
+  exist. It now ends web, web terminal and REST API sessions, except those of
+  allowlisted users and of the account that runs it. The web UI stays on unless you
+  add ``admin web server disable``; the playbook explains the effect on the REST API.
+- ``lantronix.oob.slc_device_ports``: ``port_id`` matched no port, and
+  ``connections`` was always empty.
+- ``lantronix.oob.slc_firmware``: failed while a firmware update was running, and
+  after it until the unit restarted, because the device returns invalid JSON then.
+- README and guides: corrected examples that used options, return values and variables
+  that do not exist.
 - ``lantronix.oob.oob_coverage_gate``: reading the gate's report failed on
   ansible-core before 2.19.
 
