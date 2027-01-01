@@ -80,6 +80,11 @@ Bugfixes
 - ``lantronix.oob.slc_device_ports``: ``port_id`` matched no port, and
   ``connections`` was always empty. The module also failed on firmware 9.8.0.0 while a
   port was in Quarantine, because the device then returns invalid JSON.
+- ``lantronix.oob.percepxion_telemetry``: ``stats`` was always empty, and history for
+  ``cpu``, ``memory`` and ``temperature`` had no values. The module now returns the values
+  of the telemetry items turned on for the device, also by item name and per device port,
+  and warns about a metric without a value. The ``percepxion/percepxion_telemetry.yml`` and
+  ``combo/fleet_health_snapshot.yml`` playbooks showed no telemetry for the same reason.
 - ``lantronix.oob.slc_firmware``: failed while a firmware update was running, and
   after it until the unit restarted, because the device returns invalid JSON then.
 - README and guides: corrected examples that used options, return values and variables

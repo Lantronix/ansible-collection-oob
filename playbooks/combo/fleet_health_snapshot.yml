@@ -98,7 +98,7 @@
       ansible.builtin.debug:
         msg: >-
           Telemetry for {{ telemetry_device_id }}:
-          {{ telemetry_result.telemetry | default({}) }}
+          {{ telemetry_result.stats | default({}) }}
       when: telemetry_device_id | length > 0 and telemetry_result is defined
 
     # ---- Step 4: Firmware compliance check ----

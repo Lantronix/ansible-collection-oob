@@ -19,13 +19,21 @@ description:
 notes:
   - Historical queries support only a single metric per call. When multiple metrics
     are listed and a time range is given, only the first metric is queried.
+  - Percepxion has values only for the telemetry items turned on for the device, and a newly
+    registered device has none. Turn them on in Percepxion, on the device's Telemetry tab.
 options:
   device_id:
     description: Percepxion device ID to query.
     type: str
     required: true
   metrics:
-    description: List of metric names to retrieve (e.g. C(cpu), C(memory), C(temperature)).
+    description:
+      - Telemetry items to retrieve.
+      - C(cpu), C(memory) and C(temperature) stand for the device's C(resource_cpu),
+        C(resource_memory) and C(internal_temp) items.
+      - Any other device item goes by its own name, such as C(uptime) or C(eth1_link), and an item
+        of a device port as C(port:3/status).
+      - A full Percepxion item name, such as C(telemetry/cm/status_record/status/uptime), works too.
     type: list
     elements: str
     required: true
@@ -69,7 +77,9 @@ EXAMPLES = r"""
 
 RETURN = r"""
 stats:
-  description: Current telemetry values keyed by metric name. Present when no time range given.
+  description:
+    - Current telemetry values, keyed by the names in O(metrics). Percepxion returns values as text.
+    - A metric that has no value in Percepxion is left out, with a warning.
   returned: when start_time and end_time are not provided
   type: dict
 history:
@@ -79,6 +89,8 @@ history:
   returned: when start_time and end_time are provided
   type: dict
 """
+
+import re
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.connection import Connection
@@ -95,6 +107,29 @@ def _make_client(connection, module):
         tenant_id=module.params.get("tenant_id") or connection.get_tenant_id(),
         verify_ssl=connection.get_option("validate_certs"),
     )
+
+
+ALIASES = {
+    "cpu": "telemetry/cm/status_record/status/resource_cpu",
+    "memory": "telemetry/cm/status_record/status/resource_memory",
+    "temperature": "telemetry/cm/status_record/status/internal_temp",
+}
+PORT_ITEM = re.compile(r"^(port:\d+)/([^/]+)$")
+
+
+def _full_name(metric, names=()):
+    """The Percepxion item name for a metric, or None when it's in none of the names given."""
+    if metric in ALIASES:
+        return ALIASES[metric]
+    if metric.startswith("telemetry/"):
+        return metric
+    port = PORT_ITEM.match(metric)
+    if port:
+        return "telemetry/{0}/status_record/dp_info/{1}".format(*port.groups())
+    for name in names:
+        if name.startswith("telemetry/cm/") and name.rsplit("/", 1)[-1] == metric:
+            return name
+    return None
 
 
 def main():
@@ -118,19 +153,29 @@ def main():
     start_time = module.params.get("start_time")
     end_time = module.params.get("end_time")
 
-    if start_time and end_time:
-        try:
-            result = client.get_telemetry_history(device_id, metrics[0], start_time, end_time)
-        except AnsibleLantronixError as exc:
-            module.fail_json(msg=str(exc))
-        module.exit_json(changed=False, history=result.get("history", {}))
-        return
-
     try:
-        result = client.get_telemetry_stats(device_id, metrics)
+        if start_time and end_time:
+            name = _full_name(metrics[0]) or _full_name(metrics[0], client.get_telemetry_stats(device_id))
+            if name is None:
+                module.fail_json(msg="Percepxion has no telemetry item named {0} for this device. Check that the item "
+                                     "is turned on for the device in Percepxion.".format(metrics[0]))
+                return
+            result = client.get_telemetry_history(device_id, name, start_time, end_time)
+            module.exit_json(changed=False, history=result.get("history", {}))
+            return
+        values = client.get_telemetry_stats(device_id)
     except AnsibleLantronixError as exc:
         module.fail_json(msg=str(exc))
-    module.exit_json(changed=False, stats=result.get("stats", {}))
+        return
+
+    found = {metric: _full_name(metric, values) for metric in metrics}
+    stats = {metric: values[name] for metric, name in found.items() if name in values}
+    missing = [metric for metric in metrics if metric not in stats]
+    if not values:
+        module.warn("No telemetry is turned on for this device in Percepxion, so there are no values.")
+    elif missing:
+        module.warn("Percepxion has no value for: {0}".format(", ".join(missing)))
+    module.exit_json(changed=False, stats=stats)
 
 
 if __name__ == "__main__":
