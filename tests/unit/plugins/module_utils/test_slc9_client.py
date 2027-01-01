@@ -282,3 +282,18 @@ def test_firmware_number_orders_versions():
     from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import firmware_number as n
     assert n("9.7.0.2R1") < n("9.8.0.0") <= n("9.8.0.0R19")
     assert n("9.8.0.0R2") < n("9.8.0.0R19") < n("9.10.0.0R1")
+
+
+def test_get_accepts_a_line_break_inside_a_value():
+    import requests as req
+    client = make_client()
+    resp = req.Response()
+    resp.status_code = 200
+    resp._content = (
+        b'{"total_ports": 1, "ports": [{"id": 7, "discovery_state": "Quarantine", '
+        b'"discovery_event": "Quarantine Reason: Repeated device authentication failures (3)\n"}]}'
+    )
+    with patch.object(client.session, "get", return_value=resp):
+        result = client._get("/ports")
+    assert result["ports"][0]["discovery_state"] == "Quarantine"
+    assert result["ports"][0]["discovery_event"].endswith("(3)\n")

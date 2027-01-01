@@ -108,6 +108,8 @@ connections:
   elements: dict
 """
 
+import time
+
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.connection import Connection
 from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import SLC9Client
@@ -116,6 +118,8 @@ from ansible_collections.lantronix.oob.plugins.module_utils.common import Ansibl
 
 HELD_STATES = ("Quarantine", "Error")
 HELD_ONLY_MIN_FIRMWARE = "9.8.0.0"
+STATE_RETRIES = 3
+STATE_RETRY_WAIT = 2
 
 
 def _port_key(value):
@@ -124,6 +128,10 @@ def _port_key(value):
     if text.startswith("port"):
         text = text[4:].lstrip("-_ ")
     return text.lstrip("0") or text
+
+
+def _all_unknown(ports):
+    return bool(ports) and all(p.get("discovery_state") == "Unknown" for p in ports)
 
 
 def main():
@@ -140,11 +148,16 @@ def main():
     client = SLC9Client(host=connection.get_option("host"), token=connection.get_token(), verify_ssl=connection.get_option("validate_certs"))
 
     try:
-        ports_result = client.get_ports()
+        ports = client.get_ports().get("ports", [])
+        # The SLC reports every state as Unknown when its discovery service doesn't answer it in
+        # time. Held ports would then look like none.
+        for attempt in range(STATE_RETRIES if module.params["held_only"] else 0):
+            if not _all_unknown(ports):
+                break
+            time.sleep(STATE_RETRY_WAIT)
+            ports = client.get_ports().get("ports", [])
     except AnsibleLantronixError as exc:
         module.fail_json(msg=str(exc))
-
-    ports = ports_result.get("ports", [])
 
     port_id = module.params.get("port_id")
     if port_id:
@@ -155,6 +168,13 @@ def main():
             module.fail_json(msg="held_only requires SLC9000 firmware {0} or later; this unit reports no "
                                  "discovery state for its ports.".format(HELD_ONLY_MIN_FIRMWARE))
             return
+        if _all_unknown(ports):
+            module.fail_json(msg="The SLC could not read its discovery states (every port shows Unknown), "
+                                 "so held ports can't be listed. Try again in a few seconds.")
+            return
+        unknown = [str(p.get("id")) for p in ports if p.get("discovery_state") == "Unknown"]
+        if unknown:
+            module.warn("The discovery state of these ports is Unknown, so they may be held too: {0}".format(", ".join(unknown)))
         ports = [p for p in ports if p.get("discovery_state") in HELD_STATES]
 
     result = dict(changed=False, ports=ports)

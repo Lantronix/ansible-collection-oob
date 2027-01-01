@@ -78,7 +78,8 @@ Bugfixes
   allowlisted users and of the account that runs it. The web UI stays on unless you
   add ``admin web server disable``; the playbook explains the effect on the REST API.
 - ``lantronix.oob.slc_device_ports``: ``port_id`` matched no port, and
-  ``connections`` was always empty.
+  ``connections`` was always empty. The module also failed on firmware 9.8.0.0 while a
+  port was in Quarantine, because the device then returns invalid JSON.
 - ``lantronix.oob.slc_firmware``: failed while a firmware update was running, and
   after it until the unit restarted, because the device returns invalid JSON then.
 - README and guides: corrected examples that used options, return values and variables

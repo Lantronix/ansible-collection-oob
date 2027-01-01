@@ -155,7 +155,9 @@ class SLC9Client:
         try:
             resp = self.session.get(self._url(path))
             resp.raise_for_status()
-            return resp.json()
+            # strict=False accepts line breaks inside a text value. Firmware 9.8.0.0 puts one
+            # in discovery_event for a port in Quarantine.
+            return resp.json(strict=False)
         except requests.HTTPError as exc:
             raise_for_http_error(exc)
         except ValueError as exc:

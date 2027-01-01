@@ -76,6 +76,33 @@ def test_held_only_names_the_firmware_it_needs():
     m.exit_json.assert_not_called()
 
 
+def _states(*states):
+    return {"ports": [{"id": i, "discovery_state": s} for i, s in enumerate(states, 1)]}
+
+
+def test_held_only_fails_when_every_state_stays_unknown():
+    with patch("ansible_collections.lantronix.oob.plugins.modules.slc_device_ports.time.sleep") as sleep:
+        m, client, mock_cls = run_module(
+            {"port_id": None, "gather_connections": False, "held_only": True}, ports=_states("Unknown", "Unknown"))
+    assert client.get_ports.call_count == 4
+    assert sleep.call_count == 3
+    assert "Try again" in m.fail_json.call_args[1]["msg"]
+    m.exit_json.assert_not_called()
+
+
+def test_held_only_warns_about_a_port_with_an_unknown_state():
+    m, client, mock_cls = run_module(
+        {"port_id": None, "gather_connections": False, "held_only": True}, ports=_states("Quarantine", "Unknown"))
+    assert [p["id"] for p in m.exit_json.call_args[1]["ports"]] == [1]
+    assert "2" in m.warn.call_args[0][0]
+
+
+def test_unknown_states_are_returned_as_they_are_without_held_only():
+    m, client, mock_cls = run_module({"port_id": None, "gather_connections": False}, ports=_states("Unknown"))
+    assert client.get_ports.call_count == 1
+    assert len(m.exit_json.call_args[1]["ports"]) == 1
+
+
 def test_includes_connections_when_requested():
     m, client, mock_cls = run_module({"port_id": None, "gather_connections": True})
     kwargs = m.exit_json.call_args[1]

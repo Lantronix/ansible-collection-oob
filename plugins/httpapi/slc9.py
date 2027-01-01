@@ -167,7 +167,8 @@ class HttpApi(HttpApiBase):
         )
         raw = response_data.read()
         try:
-            return json.loads(raw)
+            # strict=False accepts line breaks inside a text value (firmware 9.8.0.0, GET /ports).
+            return json.loads(raw, strict=False)
         except Exception:
             raw_text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
             raise ConnectionError(
