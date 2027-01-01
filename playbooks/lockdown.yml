@@ -5,9 +5,9 @@
 # Sequence:
 #   Play 1 (Percepxion): suspend every platform user except an explicit
 #           allowlist, one bulk PUT /v1/user per tenant.
-#   Play 2 (each SLC appliance): terminate live console/API sessions not owned
-#           by an allowlisted user, then disable every access method except
-#           the ones explicitly kept.
+#   Play 2 (each SLC appliance): terminate live web, web terminal and REST API
+#           sessions not owned by an allowlisted user, then disable the access
+#           methods in lockdown_disable_commands.
 #
 # DESTRUCTIVE. This playbook is a break-glass action, not routine automation.
 # It will not run unless invoked with:
@@ -19,6 +19,10 @@
 # Notes:
 #   - Suspending a Percepxion user does NOT close sessions they already have
 #     open; that is what Play 2 exists for. Run the whole playbook.
+#   - The SLC's session list holds web, web terminal and REST API sessions. SSH
+#     and Telnet logins aren't in it, so this playbook does not end them.
+#   - SLC sessions of ansible_user stay open, because one of them is this
+#     playbook's own. Run it with an account nobody else uses.
 #   - The account running this playbook is auto-protected by
 #     percepxion_users (all_except mode), but list it explicitly anyway.
 #   - Recovery: rerun percepxion_users with usernames=<list> state=enabled, and
@@ -62,9 +66,15 @@
     # Access methods to disable on the appliance. VERIFY each command against
     # the SLC9000 CLI reference for the firmware in your fleet before first
     # use; keep SSH (or your chosen method) OFF this list.
+    #
+    # The web UI stays on by default. To turn it off, add this as the LAST line:
+    #   - admin web server disable
+    # The REST API keeps working without the web UI only on SLC9000 firmware
+    # 9.8.0.0 or later with the API turned on (admin web api enable). Otherwise
+    # that line also turns off the REST API this playbook uses, so the task
+    # reports a dropped connection and you need SSH to turn it back on.
     lockdown_disable_commands:
       - set services telnet disable
-      - set services web disable
   pre_tasks:
     - name: Refuse to run without explicit confirmation
       ansible.builtin.assert:
@@ -106,14 +116,19 @@
         headers:
           X-auth-token: "{{ slc_login.json.token }}"
         validate_certs: "{{ ansible_httpapi_validate_certs | default(true) }}"
-        status_code: [200, 204]
-      loop: "{{ slc_sessions.json.sessions | default([]) }}"
+        status_code: [200, 204, 404]
+      loop: "{{ slc_sessions.json.results }}"
       loop_control:
         label: "{{ item.username | default('unknown') }} ({{ item.id }})"
-      when: item.username | default('') not in lockdown_allow_users
+      when: item.username | default('') not in lockdown_allow_users + [ansible_user]
+      register: slc_terminated
+      # The API can answer 200 with an error status in the body. 404: already gone.
+      failed_when: >-
+        slc_terminated.status not in [200, 204, 404] or
+        (slc_terminated.json | default({})).status | default(200) | int not in [200, 204, 404]
       delegate_to: localhost
 
-    - name: Disable all access methods except the explicitly kept ones
+    - name: Disable the listed access methods
       lantronix.oob.slc_config:
         action: batch
         commands: "{{ lockdown_disable_commands }}"
@@ -122,6 +137,7 @@
     - name: Report per-device outcome
       ansible.builtin.debug:
         msg: >-
-          {{ inventory_hostname }}: sessions checked
-          {{ slc_sessions.json.sessions | default([]) | length }},
+          {{ inventory_hostname }}: sessions found
+          {{ slc_sessions.json.results | length }},
+          terminated {{ slc_terminated.results | rejectattr('skipped', 'defined') | list | length }},
           access-method commands applied: {{ lockdown_disable_commands | length }}.

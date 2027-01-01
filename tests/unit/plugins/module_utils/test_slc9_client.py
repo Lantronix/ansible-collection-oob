@@ -220,3 +220,80 @@ def test_batch_non_json_reply_raises():
     with patch.object(client, "_post_one_record", return_value=(502, "<html>bad gateway</html>")):
         with pytest.raises(AnsibleLantronixError, match="Invalid JSON"):
             client.post_config_batch(["set hostname a"])
+
+
+def _batch_reply(message):
+    import json as _json
+    client = SLC9Client(host="192.0.2.1", token="t")
+    body = _json.dumps({"status": 200, "code": "SUCCESS", "message": message})
+    with patch.object(client, "_post_one_record", return_value=(200, body)):
+        return client.post_config_batch(["set ntp server 192.0.2.10", "", "set network host slc-1"])
+
+
+def test_batch_raises_when_the_device_refuses_a_command():
+    from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import BatchCommandError
+    with pytest.raises(BatchCommandError) as err:
+        _batch_reply(["Unknown parameter: 'server'", ""])
+    assert err.value.failures == [
+        {"command": "set ntp server 192.0.2.10", "output": "Unknown parameter: 'server'"}]
+    assert "set network host" not in str(err.value)
+    assert err.value.result["code"] == "SUCCESS"
+
+
+@pytest.mark.parametrize("message", [
+    ["", ""],
+    ["NTP settings successfully updated.", "Host settings successfully updated."],
+    ["Configuration updated successfully."],   # one confirmation for the whole batch
+    "Unknown parameter: 'x'",                  # not a list, nothing to match to a command
+])
+def test_batch_passes_when_nothing_was_refused(message):
+    assert _batch_reply(message)["code"] == "SUCCESS"
+
+
+UNQUOTED = """{
+"status": "completed",
+"message": [
+Update Start: Thu Dec 31 2026
+Copying configuration, please wait,
+Firmware Upgrade Successful
+]
+}
+"""
+
+
+def test_update_status_with_unquoted_log_lines():
+    client = SLC9Client(host="192.0.2.1", token="t")
+    resp = MagicMock()
+    resp.json.side_effect = ValueError("bad json")
+    resp.text = UNQUOTED
+    with patch.object(client.session, "get", return_value=resp):
+        result = client.get_firmware_update_status()
+    assert result["status"] == "completed"
+    assert result["message"][-1] == "Firmware Upgrade Successful"
+    assert len(result["message"]) == 3
+
+
+def test_update_status_with_nothing_readable():
+    from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import parse_update_status
+    assert parse_update_status("") == {"status": "unknown", "message": []}
+
+
+def test_firmware_number_orders_versions():
+    from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import firmware_number as n
+    assert n("9.7.0.2R1") < n("9.8.0.0") <= n("9.8.0.0R19")
+    assert n("9.8.0.0R2") < n("9.8.0.0R19") < n("9.10.0.0R1")
+
+
+def test_get_accepts_a_line_break_inside_a_value():
+    import requests as req
+    client = make_client()
+    resp = req.Response()
+    resp.status_code = 200
+    resp._content = (
+        b'{"total_ports": 1, "ports": [{"id": 7, "discovery_state": "Quarantine", '
+        b'"discovery_event": "Quarantine Reason: Repeated device authentication failures (3)\n"}]}'
+    )
+    with patch.object(client.session, "get", return_value=resp):
+        result = client._get("/ports")
+    assert result["ports"][0]["discovery_state"] == "Quarantine"
+    assert result["ports"][0]["discovery_event"].endswith("(3)\n")

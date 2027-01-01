@@ -65,9 +65,7 @@ already assigned to the project:
 
    - name: Discover project_tag from an assigned device
      lantronix.oob.percepxion_devices:
-       state: query
-       filters:
-         search_string: "my-device-name"
+       search_string: "my-device-name"
      register: result
 
    - debug:
@@ -117,12 +115,14 @@ Quick Start
      tasks:
        - name: Run firmware compliance report
          lantronix.oob.percepxion_firmware:
-           state: report
+           state: check
+           smart_group_id: "{{ smart_group_id }}"
+           firmware_version: 9.8.0.0R19
          register: audit
 
        - name: Show non-compliant devices
          ansible.builtin.debug:
-           msg: "Non-compliant: {{ audit.firmware_report.non_compliant | map(attribute='device_name') | list }}"
+           msg: "Non-compliant: {{ audit.non_compliant_devices | map(attribute='device_name') | list }}"
 
 Fleet Inventory Generation
 ---------------------------
@@ -137,25 +137,11 @@ Ansible inventory file:
      roles:
        - role: lantronix.oob.oob_fleet_inventory
          vars:
-           oob_inventory_output_path: /etc/ansible/oob-inventory.yml
-           oob_inventory_limit: 1000
+           oob_fleet_inventory_output_path: /etc/ansible/oob-inventory.yml
+           oob_fleet_inventory_limit: 1000
 
 Percepxion Version Requirements
 --------------------------------
 
 This collection requires **Percepxion 6.12 or later**. Earlier versions do not
 support the v3 device API endpoints used by most Percepxion modules.
-
-The ``lantronix.oob.percepxion_facts`` module returns the Percepxion platform
-version. Check it early in your playbooks if version-gating is needed:
-
-.. code-block:: yaml
-
-   - name: Gather Percepxion facts
-     lantronix.oob.percepxion_facts:
-     register: pxn
-
-   - name: Assert minimum version
-     ansible.builtin.assert:
-       that: pxn.percepxion_facts.version is version('6.12', '>=')
-       msg: "Percepxion 6.12+ required"

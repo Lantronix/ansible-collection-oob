@@ -6,22 +6,21 @@
 #   Optionally also fetches active port connections from GET /connections.
 #   Port configuration changes are made via slc_config (action=batch).
 #
-# Port ID format: "port1", "port2", ... "port32" (varies by model)
-#   SLC9016 = ports 1-16, SLC9032 = ports 1-32, etc.
+# Port ID: the port number. SLC9016 = ports 1-16, SLC9032 = ports 1-32, etc.
 #
 # Run:
 #   ansible-playbook -i inventory.yml playbooks/slc/slc_device_ports.yml
 #
 # Query a single port with active connections:
 #   ansible-playbook -i inventory.yml playbooks/slc/slc_device_ports.yml \
-#     -e "query_port=port3 show_connections=true"
+#     -e "query_port=3 show_connections=true"
 
 - name: Query SLC9000 serial device ports
   hosts: slc_devices
   gather_facts: false
 
   vars:
-    # Leave empty to query all ports. Set "port1", "port3", etc. to filter.
+    # Leave empty to query all ports. Set "1", "3", etc. to filter.
     query_port: ""
 
     # Set true to also fetch active connections per port.

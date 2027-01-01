@@ -94,6 +94,8 @@ options:
         state, since discovery retries those. A port that also has an attachment
         change in the same poll gets only the C(percepxion.port.attached_changed)
         event.
+      - C(states) requires SLC9000 firmware 9.8.0.0 or later, which added serial port
+        discovery.
     type: list
     elements: str
     choices: [status, ports, states]

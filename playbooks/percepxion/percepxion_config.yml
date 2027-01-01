@@ -41,9 +41,8 @@
     # For real use, load from a local file:
     #   data: "{{ lookup('ansible.builtin.file', 'files/baseline.conf') }}"
     data: |
-      set ntp server 0.pool.ntp.org
-      set ntp server 1.pool.ntp.org
-      set logging host 192.0.2.100
+      set ntp state enable sync poll poll local localserver1 0.pool.ntp.org localserver2 1.pool.ntp.org
+      set services syslogserver1 192.0.2.100
 
     # Project scope.
     project_tag: ""

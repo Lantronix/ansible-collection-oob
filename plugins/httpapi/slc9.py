@@ -141,7 +141,7 @@ class HttpApi(HttpApiBase):
             raise ConnectionError("SLC9000: forbidden (403). User lacks rights for this endpoint.")
         if exc.code == 404:
             raise ConnectionError(
-                "SLC9000: endpoint not found (404). Verify firmware supports API v2 (requires R7+)."
+                "SLC9000: endpoint not found (404). Verify firmware supports API v2 (SLC9000 firmware 9.7.0.2R1 or later)."
             )
         return False
 
@@ -167,7 +167,8 @@ class HttpApi(HttpApiBase):
         )
         raw = response_data.read()
         try:
-            return json.loads(raw)
+            # strict=False accepts line breaks inside a text value (firmware 9.8.0.0, GET /ports).
+            return json.loads(raw, strict=False)
         except Exception:
             raw_text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
             raise ConnectionError(

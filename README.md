@@ -1,26 +1,49 @@
 # lantronix.oob Ansible Collection
 
-Manage Lantronix Out-of-Band infrastructure from Ansible. The `lantronix.oob` collection provides 23 active modules covering SLC9000 device configuration and Percepxion fleet management, the only Ansible collection that automates the full OOB infrastructure stack, not just the appliance.
+Manage Lantronix Out-of-Band infrastructure from Ansible. The `lantronix.oob` collection provides 24 active modules covering SLC9000 device configuration and Percepxion fleet management, the only Ansible collection that automates the full OOB infrastructure stack, not just the appliance.
 
 ## Installation
 
-Install from Red Hat Ansible Automation Hub with the `ansible-galaxy` command-line tool:
+Install the Red Hat certified collection from Red Hat Ansible Automation Hub. You need a Red Hat Ansible Automation Platform subscription.
 
-```bash
-ansible-galaxy collection install lantronix.oob
-```
+1. Add Automation Hub to your `ansible.cfg`:
 
-Or add it to a `requirements.yml` file and run `ansible-galaxy collection install -r requirements.yml`:
+    ```ini
+    [galaxy]
+    server_list = automation_hub
+
+    [galaxy_server.automation_hub]
+    url = https://console.redhat.com/api/automation-hub/content/published/
+    auth_url = https://sso.redhat.com/auth/realms/redhat-external/protocol/openid-connect/token
+    ```
+
+2. Load an API token from [Automation Hub](https://console.redhat.com/ansible/automation-hub/token) and set it in your environment:
+
+    ```bash
+    export ANSIBLE_GALAXY_SERVER_AUTOMATION_HUB_TOKEN=<your token>
+    ```
+
+3. Install the collection:
+
+    ```bash
+    ansible-galaxy collection install lantronix.oob
+    ```
+
+### With a requirements file
+
+Add the collection to a `requirements.yml` file and run `ansible-galaxy collection install -r requirements.yml`:
 
 ```yaml
 collections:
   - name: lantronix.oob
 ```
 
+### Specific versions and upgrades
+
 To install a specific version, or upgrade to the latest release:
 
 ```bash
-ansible-galaxy collection install lantronix.oob:==1.7.0
+ansible-galaxy collection install lantronix.oob:==1.8.0
 ansible-galaxy collection install lantronix.oob --upgrade
 ```
 
@@ -38,7 +61,7 @@ The minimum supported `ansible-core` version is declared in `meta/runtime.yml`.
 
 | Platform | Connection Plugin | API |
 |---|---|---|
-| SLC9000 (firmware R8+) | `lantronix.oob.slc9` | REST API v2 (OpenAPI 3.1.0) |
+| SLC9000 (firmware 9.7.0.2R1 or later) | `lantronix.oob.slc9` | REST API v2 (OpenAPI 3.1.0) |
 | Percepxion 6.12+ | `lantronix.oob.percepxion` | OpenAPI 3.0.1 |
 | SLC 8000, SLC9000, EMG (SSH CLI) | `lantronix.oob.slc` (with `ansible.netcommon.network_cli`) | CLI over SSH |
 
@@ -49,13 +72,14 @@ The minimum supported `ansible-core` version is declared in `meta/runtime.yml`.
 | Module | What it does |
 |---|---|
 | `lantronix.oob.slc_facts` | Gather hardware/firmware/status facts |
-| `lantronix.oob.slc_users` | Manage local user accounts |
+| `lantronix.oob.slc_users` | Read the sysadmin account and set its password |
 | `lantronix.oob.slc_network` | Set ethernet interfaces to DHCP or a static IPv4 address |
-| `lantronix.oob.slc_system` | Manage hostname, NTP, timezone, reboot |
-| `lantronix.oob.slc_device_ports` | Query serial/console port configuration |
+| `lantronix.oob.slc_system` | Set the hostname and description, reboot |
+| `lantronix.oob.slc_device_ports` | Query serial console ports, their status and connections. `held_only`, for ports that wait for a discovery review, requires SLC9000 firmware 9.8.0.0 or later |
 | `lantronix.oob.slc_firmware` | Check firmware version, trigger upgrades |
-| `lantronix.oob.slc_config` | Back up the running config, apply batch commands, save config |
+| `lantronix.oob.slc_config` | Back up the running config, apply batch commands |
 | `lantronix.oob.slc_managed_devices` | Query devices connected via serial ports |
+| `lantronix.oob.slc_tpm_info` | Read security chip (TPM) health and encrypted storage state. Requires SLC9000 firmware 9.8.0.0 or later |
 | `lantronix.oob.slc_groups` | Keep custom user groups (ports and rights for directory-mapped access) identical on SLC 8000, SLC9000 and EMG console managers over SSH, including delete |
 
 ### Percepxion Fleet Modules
@@ -84,9 +108,9 @@ The minimum supported `ansible-core` version is declared in `meta/runtime.yml`.
 |---|---|
 | `lantronix.oob.oob_fleet_inventory` | Queries Percepxion and generates a dynamic Ansible inventory |
 | `lantronix.oob.oob_firmware_audit` | Checks fleet firmware compliance, optionally triggers upgrades |
-| `lantronix.oob.oob_user_management` | Bulk user management across all SLC devices in a smart group |
+| `lantronix.oob.oob_user_management` | Sets the sysadmin password across SLC9000 devices |
 | `lantronix.oob.oob_baseline_config` | Enforces baseline hostname, NTP, and syslog config across SLC fleet |
-| `lantronix.oob.oob_coverage_gate` | Stops a change when the devices it touches have no ready console path through an SLC (NetBox or Nautobot console coverage gate) |
+| `lantronix.oob.oob_coverage_gate` | Stops a change when the devices it touches have no ready console path through an SLC (NetBox or Nautobot console coverage gate). Its default ready states require SLC9000 firmware 9.8.0.0 or later |
 | `lantronix.oob.oob_slc_groups` | Keeps directory-mapped custom user groups identical on SLC and EMG console managers, over SSH or through Percepxion, chosen per host |
 
 ## NetBox Integration
@@ -115,7 +139,7 @@ The `lantronix.oob.percepxion_events` event source polls Percepxion and emits an
 
 - a managed device's connection status changes (`percepxion.device.status_changed`, with `data.status`, `data.previous_status` and `data.up`)
 - the device attached to an SLC console port appears, changes, or goes away (`percepxion.port.attached_changed`, with `data.port`, `data.change`, `data.state`, `data.attached_device` and `data.previous`)
-- an SLC console port's discovery state changes, for example from `Managed` to `Disconnected` when a cable is pulled (`percepxion.port.state_changed`, with `data.port`, `data.state`, `data.previous_state` and `data.attached_device`). Watch `states` to get these. The source skips the brief `Identifying` step and a port that retries into the state it already had, and a port with an attached-device change in the same poll gets only that event.
+- an SLC console port's discovery state changes, for example from `Managed` to `Disconnected` when a cable is pulled (`percepxion.port.state_changed`, with `data.port`, `data.state`, `data.previous_state` and `data.attached_device`). Watch `states` to get these; they require SLC9000 firmware 9.8.0.0 or later. The source skips the brief `Identifying` step and a port that retries into the state it already had, and a port with an attached-device change in the same poll gets only that event.
 
 Each event carries the device's Percepxion ID, name, serial number and model in `event.device`, and a stable `event.id`. The first poll records a baseline and emits nothing unless `emit_initial: true`. Port changes are read from each connected SLC's telemetry, one request per SLC per poll; `port_devices` limits which devices are read.
 
@@ -194,7 +218,7 @@ slc_devices:
 
     - name: Show firmware and model
       ansible.builtin.debug:
-        msg: "{{ inventory_hostname }}, {{ result.slc_facts.model }} running {{ result.slc_facts.firmware_version }}"
+        msg: "{{ inventory_hostname }}, {{ result.slc_facts.model }} running {{ result.slc_facts.current_firmware_version }}"
 ```
 
 ### Percepxion
@@ -222,12 +246,14 @@ percepxion:
   tasks:
     - name: Run firmware compliance report
       lantronix.oob.percepxion_firmware:
-        state: report
+        state: check
+        smart_group_id: "{{ smart_group_id }}"
+        firmware_version: 9.8.0.0R19
       register: audit
 
     - name: Show non-compliant devices
       ansible.builtin.debug:
-        msg: "Non-compliant: {{ audit.firmware_report.non_compliant | map(attribute='device_name') | list }}"
+        msg: "Non-compliant: {{ audit.non_compliant_devices | map(attribute='device_name') | list }}"
 ```
 
 ## Connection Plugins
@@ -257,6 +283,49 @@ compose:
 ```
 
 Set `LANTRONIX_PERCEPXION_USERNAME` and `LANTRONIX_PERCEPXION_PASSWORD` in the environment, and supply SSH credentials for the console managers through group or host variables (Ansible Vault recommended).
+
+## Reach Devices Through Their Serial Consoles
+
+The `lantronix.oob.console_path` inventory plugin builds hosts from the console cables in NetBox or Nautobot. Each host is a device on an SLC console port, and its address is that port's SSH port on the SLC. Your playbooks then reach the device's command line over its serial console, with no network path to the device.
+
+It reads the console server details that [netbox-lantronix](https://github.com/Lantronix/netbox-lantronix) or [nautobot-app-ssot-lantronix](https://github.com/Lantronix/nautobot-app-ssot-lantronix) keeps current from Percepxion, so one of them must be installed.
+
+```yaml
+# console_path.yml, with NETBOX_URL and NETBOX_TOKEN in the environment
+plugin: lantronix.oob.console_path
+sites: [branch-12]
+```
+
+```yaml
+# group_vars/console_paths.yml
+ansible_user: "{{ vault_slc_user }}"                   # the SLC login
+ansible_password: "{{ vault_slc_password }}"
+console_path_username: "{{ vault_device_user }}"       # only if the device asks for a login
+console_path_password: "{{ vault_device_password }}"
+```
+
+Before you use it:
+
+- Turn on SSH for each console port on the SLC. It's off by default.
+- Turn off **Show Lines on Connecting** for each console port, for example `set deviceport port 1-16 showlines disable`. With it on, the SLC replays recent console output to each new session, and an old error in that output stops the play.
+- Use a device login that lands in privileged mode. If the device needs an enable password, also set `ansible_become: true`, `ansible_become_method: enable` and `ansible_become_password`.
+- Record the SLC's SSH host keys for those ports and keep host key checking on, for example `ssh-keyscan -p 3014 slc-01.example.com`. Whoever can edit an SLC's address in NetBox or Nautobot decides where the SLC login is sent.
+- Install the collection for each device's platform, such as `cisco.ios`.
+- If the same devices are also in an inventory that reaches them over the network, set `host_name_suffix`, because this plugin sets `ansible_host` to the SLC.
+
+Two playbooks use this inventory. Both run the console coverage gate first (see the `oob_coverage_gate` role):
+
+| Playbook | What it does |
+|---|---|
+| `lantronix.oob.console_show_version` | Runs one `show` command on each device over its console. Reports and skips devices without a ready console path. Read only |
+| `lantronix.oob.console_gated_change` | Changes devices one at a time over their consoles. Stops before any change if a device has no ready console path, or if the device that answers isn't the one the change is for. Verifies the change, and applies your rollback lines if the check fails |
+
+```bash
+ansible-playbook -i console_path.yml lantronix.oob.console_show_version -e target=edge-sw-01
+ansible-playbook -i console_path.yml lantronix.oob.console_gated_change --check --diff -e @change.yml
+```
+
+The header of `playbooks/console_gated_change.yml` lists its settings and shows a complete `change.yml`. A serial line is slow: reading a large running configuration at 9600 baud takes minutes, so raise `ansible_command_timeout` (180 seconds by default here) if a device needs longer.
 
 ## Percepxion Project and Tenant Scoping
 

@@ -65,7 +65,7 @@
 
     - name: Display current telemetry
       ansible.builtin.debug:
-        var: current_telemetry.telemetry
+        var: current_telemetry.stats
       when: start | length == 0
 
     - name: Query historical telemetry (metric {{ metrics[0] }})
@@ -81,7 +81,7 @@
 
     - name: Display historical telemetry
       ansible.builtin.debug:
-        var: historical_telemetry.telemetry
+        var: historical_telemetry.history
       when: start | length > 0
 
     - name: Note on historical queries

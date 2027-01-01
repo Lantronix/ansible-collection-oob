@@ -1,0 +1,92 @@
+---
+# console_show_version, read a device's version over its serial console
+#
+# What this does:
+#   Reaches each device through the SLC console port it's cabled to in NetBox or
+#   Nautobot, with no network path to the device, and runs one show command.
+#   Read only: it changes nothing on the device, the SLC, or the source of truth.
+#   The console coverage gate runs first, and devices without a ready console path
+#   are reported and skipped.
+#
+# Before you start:
+#   - Inventory: the lantronix.oob.console_path plugin (see its documentation for the
+#     SLC login and the device login).
+#   - Coverage gate: installed in NetBox or Nautobot (see the oob_coverage_gate role).
+#   - NETBOX_URL and NETBOX_TOKEN, or NAUTOBOT_URL and NAUTOBOT_TOKEN.
+#   - The collection for the device's platform, such as cisco.ios.
+#
+# Settings (extra vars):
+#   target                   hosts to read (default: every console path)
+#   console_show_command     command to run (default: show version). Must start with show
+#   console_show_gate        check coverage first (default: true)
+#   console_logout_command   logs out of the device, when the play logged in (default: exit)
+#
+# Run:
+#   ansible-playbook -i console_path.yml lantronix.oob.console_show_version -e target=edge-sw-01
+
+- name: Read the version over the serial console
+  hosts: "{{ target | default('console_paths') }}"
+  gather_facts: false
+
+  vars:
+    console_show_command: show version
+    console_show_gate: true
+    console_logout_command: exit
+    console_show_ready: >-
+      {{ oob_coverage_gate_report.devices | default([])
+         | selectattr('covered') | selectattr('device', 'equalto', console_path_device)
+         | selectattr('slc', 'equalto', console_path_slc) | selectattr('slc_port', 'equalto', console_path_slc_port)
+         | list }}
+
+  tasks:
+    - name: Require console path hosts and a show command
+      ansible.builtin.assert:
+        that:
+          - console_path_device is defined
+          - console_show_command is match('show ')
+          - console_show_command is not search('[\r\n]')
+        fail_msg: >-
+          Use hosts from the lantronix.oob.console_path inventory, and a single command that starts with show.
+        quiet: true
+
+    - name: Check console coverage
+      ansible.builtin.include_role:
+        name: lantronix.oob.oob_coverage_gate
+      vars:
+        oob_coverage_gate_source: "{{ console_path_source }}"
+        oob_coverage_gate_devices: "{{ ansible_play_hosts | map('extract', hostvars, 'console_path_device') | list }}"
+        oob_coverage_gate_fail: false
+      when: console_show_gate | bool
+
+    - name: Report a device without a ready console path
+      ansible.builtin.debug:
+        msg: "Skipped {{ console_path_device }}: {{ console_path_slc }} {{ console_path_slc_port }} isn't a ready console path"
+      when:
+        - console_show_gate | bool
+        - console_show_ready | length == 0
+
+    - name: Leave out a device without a ready console path
+      ansible.builtin.meta: end_host
+      when:
+        - console_show_gate | bool
+        - console_show_ready | length == 0
+
+    - name: Read over the console, then log out
+      block:
+        - name: Run the show command on the device
+          ansible.netcommon.cli_command:
+            command: "{{ console_show_command }}"
+          register: console_show_result
+
+        - name: Show the answer
+          ansible.builtin.debug:
+            msg: "{{ ['Through ' ~ console_path_slc ~ ' ' ~ console_path_slc_port] + console_show_result.stdout_lines }}"
+      always:
+        # Only a session this play logged in to. A console found logged in is left as it was.
+        - name: Log out of the device console
+          ansible.netcommon.cli_command:
+            command: "{{ console_logout_command }}"
+            sendonly: true
+          when:
+            - console_path_username is defined
+            - not ansible_check_mode

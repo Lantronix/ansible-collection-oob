@@ -324,11 +324,18 @@ class PercepxionClient:
 
     # --- Telemetry ---
 
-    def get_telemetry_stats(self, device_id, metrics):
-        return self._post("/v1/telemetry/stat/view", self._scope({
+    def get_telemetry_stats(self, device_id):
+        """The telemetry items turned on for the device. Returns {full item name: value}."""
+        result = self._post("/v1/telemetry/stat/view", self._scope({
             "device_id": device_id,
-            "metrics": metrics,
+            "selected": True,
         }))
+        return {
+            item["name"]: item.get("value")
+            for group in result.get("status_record") or []
+            for item in group.get("items") or []
+            if item.get("name")
+        }
 
     def get_telemetry_history(self, device_id, metric, start_time, end_time):
         return self._post("/v1/storage/telemetry/history", self._scope({

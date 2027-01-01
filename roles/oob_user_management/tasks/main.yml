@@ -1,9 +1,23 @@
 ---
-- name: Ensure local users are configured on SLC devices
-  lantronix.oob.slc_users:
-    username: "{{ item.username }}"
-    password: "{{ item.password | default(omit) }}"
-    role: "{{ item.role | default('user') }}"
-    state: "{{ item.state | default('present') }}"
+- name: Check that the list holds only the sysadmin account
+  ansible.builtin.assert:
+    that:
+      - item.username == 'sysadmin'
+      - item.state | default('present') == 'present'
+      - item.password | default('') | length > 0
+    fail_msg: >-
+      This role can only set the password of the sysadmin account. The SLC9000 REST API does not
+      manage other local users. Manage them on the SLC, or map directory groups with
+      lantronix.oob.oob_slc_groups.
+    quiet: true
   loop: "{{ oob_user_management_users }}"
-  when: oob_user_management_users | length > 0
+  loop_control:
+    label: "{{ item.username | default('no username') }}"
+
+- name: Set the sysadmin password
+  lantronix.oob.slc_users:
+    new_password: "{{ item.password }}"
+  loop: "{{ oob_user_management_users }}"
+  loop_control:
+    label: "{{ item.username }}"
+  no_log: true

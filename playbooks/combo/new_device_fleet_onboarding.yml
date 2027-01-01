@@ -62,7 +62,7 @@
     # ---- Firmware compliance check ----
     # Target firmware version to check compliance against after onboarding.
     # Get the current shipping version from the Lantronix support portal.
-    target_firmware_version: "9.7.0.0R8"
+    target_firmware_version: "9.7.0.2R1"
 
   tasks:
 

@@ -5,7 +5,8 @@
 #   action=get     Read-only. Returns the running configuration as CLI commands.
 #   action=compare Read-only. Returns a diff between running and saved config.
 #   action=batch   Executes a list of CLI configuration commands. changed=true.
-#   action=save    Calls the save endpoint to persist running config. changed=true.
+#                  Fails if the device refuses any of them.
+#   action=save    Has no effect: the SLC stores each change as it is applied. changed=true.
 #
 # Idempotency note:
 #   batch and save are always changed=true regardless of content. Run action=get
@@ -35,9 +36,8 @@
     # Each string is a complete CLI command as you would type it in the SLC shell.
     # Examples below: configure NTP and syslog. Adjust to your environment.
     batch_commands:
-      - "set ntp server 0.pool.ntp.org"
-      - "set ntp server 1.pool.ntp.org"
-      - "set logging host 192.0.2.100"
+      - "set ntp state enable sync poll poll local localserver1 0.pool.ntp.org localserver2 1.pool.ntp.org"
+      - "set services syslogserver1 192.0.2.100"
       # Add additional commands here. Each is a separate list item.
 
   tasks:

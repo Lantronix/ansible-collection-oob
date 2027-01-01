@@ -13,11 +13,11 @@
 #
 # Run (compliance check only, safe, default):
 #   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_firmware.yml \
-#     -e "smart_group_id=<your-group-id> target_version=9.7.0.0R8"
+#     -e "smart_group_id=<your-group-id> target_version=9.7.0.2R1"
 #
 # Run (check and remediate non-compliant devices):
 #   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_firmware.yml \
-#     -e "smart_group_id=<id> target_version=9.7.0.0R8 run_update=true"
+#     -e "smart_group_id=<id> target_version=9.7.0.2R1 run_update=true"
 
 - name: Fleet firmware compliance check and update
   hosts: percepxion_platform
@@ -29,7 +29,7 @@
     smart_group_id: ""
 
     # Required: target firmware version string.
-    # Example: "9.7.0.0R8" for SLC9000 firmware revision 8.
+    # Example: "9.7.0.2R1" for an SLC9000.
     target_version: ""
 
     # Set true to trigger an update job on non-compliant devices.

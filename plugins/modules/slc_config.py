@@ -15,9 +15,12 @@ description:
   - C(get) retrieves the current running configuration as CLI commands. Read-only.
   - C(compare) is deprecated. It calls GET /config/compare, which SLC9000 firmware does
     not serve, so it fails with a message saying so. It will be removed in 2.0.0.
-  - C(save) calls POST /config/save with an empty config_record list (confirms the endpoint
-    is reachable and returns success). Always C(changed=True).
-  - C(batch) executes a list of CLI configuration commands. Always C(changed=True).
+  - C(save) has no effect on the configuration. The SLC stores each change as it is applied,
+    so no separate save step is needed. The action calls POST /config/save with an empty list
+    and always returns C(changed=True). It stays for playbooks that already use it.
+  - C(batch) executes a list of CLI configuration commands. Always C(changed=True). Fails when
+    the device refuses any of the commands, and lists them in C(failed_commands). The other
+    commands in the batch still take effect.
 notes:
   - C(save) and C(batch) are non-idempotent. Each invocation counts as a change
     regardless of whether the resulting configuration differs.
@@ -53,17 +56,13 @@ EXAMPLES = r"""
     action: get
   register: result
 
-- name: Save running configuration to flash
-  lantronix.oob.slc_config:
-    action: save
-
 - name: Apply a set of configuration commands
   lantronix.oob.slc_config:
     action: batch
     commands:
-      - set hostname slc9k-dc1
-      - set ntp server 10.0.0.1
-      - set logging host 10.0.0.2
+      - set network host slc9k-dc1
+      - set ntp state enable sync poll poll local localserver1 192.0.2.10 localserver2 192.0.2.11
+      - set services syslogserver1 192.0.2.20
 """
 
 RETURN = r"""
@@ -85,15 +84,25 @@ unsupported_commands:
   elements: str
   sample: []
   version_added: "1.7.0"
+failed_commands:
+  description:
+    - Commands the device refused, with the text it printed for each. The module fails when
+      there are any. Needs firmware that returns one entry per command.
+  returned: when action is batch and the device refused a command
+  type: list
+  elements: dict
+  sample:
+    - command: set ntp server 192.0.2.10
+      output: "Unknown parameter: 'server'"
+  version_added: "1.8.0"
 result:
   description:
     - Raw API response from the batch operation. Present when C(action=batch)
       and the module did not run in check mode.
     - Contains C(status), C(code), and C(message). C(message) is a list of
       strings. Current firmware returns one entry per command, holding the text
-      the command printed (empty for most C(set) commands), so check the entries
-      for CLI error text; the batch can report success while a command printed
-      an error. Earlier firmware returns a single confirmation message.
+      the command printed (empty for most C(set) commands). Earlier firmware
+      returns a single confirmation message.
   returned: when action is batch and not check_mode
   type: dict
   sample:
@@ -105,7 +114,7 @@ result:
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.connection import Connection
-from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import SLC9Client, batch_unsupported_lines
+from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import BatchCommandError, SLC9Client, batch_unsupported_lines
 from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError, AnsibleLantronixNotFoundError
 
 
@@ -172,6 +181,10 @@ def main():
     if not module.check_mode:
         try:
             exit_kwargs["result"] = client.post_config_batch(module.params["commands"])
+        except BatchCommandError as exc:
+            module.fail_json(msg=str(exc), changed=True, unsupported_commands=unsupported,
+                             failed_commands=exc.failures, result=exc.result)
+            return
         except AnsibleLantronixError as exc:
             module.fail_json(msg=str(exc), unsupported_commands=unsupported)
     module.exit_json(**exit_kwargs)

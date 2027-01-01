@@ -1,19 +1,26 @@
 ---
+- name: Check the number of NTP servers
+  ansible.builtin.assert:
+    that: oob_baseline_config_ntp_servers | length <= 6
+    fail_msg: "An SLC takes at most 6 NTP servers; oob_baseline_config_ntp_servers has {{ oob_baseline_config_ntp_servers | length }}."
+    quiet: true
+
 - name: Set device hostname
   lantronix.oob.slc_system:
     hostname: "{{ oob_baseline_config_hostname }}"
   when: oob_baseline_config_hostname | length > 0
 
 - name: Apply baseline config via batch commands
+  vars:
+    oob_baseline_config_ntp_options: >-
+      {% for server in oob_baseline_config_ntp_servers %} localserver{{ loop.index }} {{ server }}{% endfor %}
   lantronix.oob.slc_config:
     action: batch
     commands: >-
       {{
-        (oob_baseline_config_ntp_servers | map('regex_replace', '^', 'set ntp server ') | list) +
-        (['set logging host ' + oob_baseline_config_syslog_host] if oob_baseline_config_syslog_host else [])
+        (['set ntp state enable sync poll poll local ' + (oob_baseline_config_ntp_options | trim)]
+         if oob_baseline_config_ntp_servers | length > 0 else []) +
+        (['set services syslogserver1 ' + oob_baseline_config_syslog_host]
+         if oob_baseline_config_syslog_host | length > 0 else [])
       }}
   when: oob_baseline_config_ntp_servers | length > 0 or oob_baseline_config_syslog_host | length > 0
-
-- name: Save configuration
-  lantronix.oob.slc_config:
-    action: save

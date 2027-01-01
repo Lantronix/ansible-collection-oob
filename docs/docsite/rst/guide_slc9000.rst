@@ -4,7 +4,7 @@ SLC9000 Guide
 ==============
 
 The ``lantronix.oob`` collection manages Lantronix SLC9000 console servers
-via the device-local REST API v2 (firmware R8+).
+via the device-local REST API v2 (firmware 9.7.0.2R1 or later).
 
 .. contents::
    :local:
@@ -34,7 +34,7 @@ Authentication
 --------------
 
 The ``lantronix.oob.slc9`` plugin logs in via ``POST /api/v2/user/login`` and
-stores the session token in the ``x-user-token`` header for all subsequent
+sends the session token in the ``X-auth-token`` header for all subsequent
 requests. You do not manage tokens directly; set ``ansible_user`` and
 ``ansible_password`` in your inventory.
 
@@ -50,19 +50,21 @@ Available Modules
    * - :ref:`lantronix.oob.slc_facts <ansible_collections.lantronix.oob.slc_facts_module>`
      - Gather hardware, firmware, and status facts
    * - :ref:`lantronix.oob.slc_users <ansible_collections.lantronix.oob.slc_users_module>`
-     - Manage local user accounts
+     - Read the sysadmin account and set its password
    * - :ref:`lantronix.oob.slc_network <ansible_collections.lantronix.oob.slc_network_module>`
      - Configure Ethernet interfaces
    * - :ref:`lantronix.oob.slc_system <ansible_collections.lantronix.oob.slc_system_module>`
-     - Manage hostname, NTP, timezone, reboot
+     - Set the hostname and description, reboot
    * - :ref:`lantronix.oob.slc_device_ports <ansible_collections.lantronix.oob.slc_device_ports_module>`
-     - Query serial and console port configuration
+     - Query serial console ports, their status and connections
    * - :ref:`lantronix.oob.slc_firmware <ansible_collections.lantronix.oob.slc_firmware_module>`
      - Check firmware version and trigger upgrades
    * - :ref:`lantronix.oob.slc_config <ansible_collections.lantronix.oob.slc_config_module>`
-     - Back up, compare, batch commands, and save config
+     - Back up the running configuration and apply batch commands
    * - :ref:`lantronix.oob.slc_managed_devices <ansible_collections.lantronix.oob.slc_managed_devices_module>`
      - Query devices connected via serial ports
+   * - :ref:`lantronix.oob.slc_tpm_info <ansible_collections.lantronix.oob.slc_tpm_info_module>`
+     - Read security chip (TPM) health. Requires SLC9000 firmware 9.8.0.0 or later
 
 Quick Start
 -----------
@@ -78,25 +80,27 @@ Quick Start
 
        - name: Show firmware version
          ansible.builtin.debug:
-           msg: "{{ inventory_hostname }} running {{ result.slc_facts.firmware_version }}"
+           msg: "{{ inventory_hostname }} running {{ result.slc_facts.current_firmware_version }}"
 
-       - name: Enforce NTP server
+       - name: Set the hostname
          lantronix.oob.slc_system:
-           ntp_servers:
-             - 192.0.2.1
-           state: present
+           hostname: slc9k-datacenter
 
-       - name: Ensure sysadmin account exists
-         lantronix.oob.slc_users:
-           username: sysadmin
-           role: admin
-           state: present
+       - name: Set the NTP server
+         lantronix.oob.slc_config:
+           action: batch
+           commands:
+             - set ntp state enable sync poll poll local localserver1 192.0.2.1
 
 Firmware Requirements
 ---------------------
 
-SLC9000 REST API v2 requires firmware **R8 or later** (9.7.0.0R8+). Earlier
-firmware does not expose the v2 API endpoints used by this collection.
+This collection supports SLC9000 firmware **9.7.0.2R1 or later**. The ``slc_tpm_info``
+module, the ``held_only`` option of ``slc_device_ports``, and everything that uses
+serial discovery states require firmware 9.8.0.0 or later.
+
+Use a local SLC account in your inventory. On firmware 9.8.0.0, the REST API answers
+every request from an account that signs in through RADIUS with a 403 error.
 
 Check your firmware version:
 
@@ -109,5 +113,5 @@ Check your firmware version:
 
    - name: Warn if below minimum
      ansible.builtin.debug:
-       msg: "WARNING: R8 firmware required"
-     when: fw.firmware.current_version is version('9.7.0.0R8', '<')
+       msg: "WARNING: firmware 9.7.0.2R1 or later required"
+     when: fw.firmware.current_firmware_version is version('9.7.0.2R1', '<')
