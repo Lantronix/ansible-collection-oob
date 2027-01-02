@@ -103,7 +103,7 @@ Available Modules
    * - :ref:`lantronix.oob.percepxion_import_devices <ansible_collections.lantronix.oob.percepxion_import_devices_module>`
      - Bulk device import into your project
    * - :ref:`lantronix.oob.percepxion_telemetry <ansible_collections.lantronix.oob.percepxion_telemetry_module>`
-     - Device telemetry stats and historical data
+     - Device telemetry stats and historical data, and turning telemetry on or off
 
 Quick Start
 -----------

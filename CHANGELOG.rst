@@ -42,6 +42,14 @@ Minor Changes
 - ``lantronix.oob.slc_users``: ``gather_local_users`` lists every local user with
   its group, rights and ports, without the password hashes.
 - ``lantronix.oob.percepxion_users``: ``state=query`` lists the accounts.
+- ``lantronix.oob.percepxion_import_devices``: ``telemetry`` waits for the devices to
+  connect and turns on their telemetry, which Percepxion leaves off for a new device.
+  The task fails, and says what to do, when a device doesn't connect. The module also
+  warns when a device ends up in no organization, because an SLC then sends no
+  telemetry until its Percepxion client restarts.
+- ``lantronix.oob.percepxion_telemetry``: ``state=enabled`` and ``state=disabled``
+  choose the telemetry that Percepxion collects from a device, and ``interval`` how
+  often.
 - ``lantronix.oob.percepxion_jobs``: sends a CLI command to devices as a job
   (``command``, ``device_ids``, ``description``), and ``state=query`` returns the
   state and the output of the job on each device.
@@ -67,6 +75,12 @@ Upgrade Notes
   and the module can't upload a certificate.
 - ``lantronix.oob.percepxion_projects``: fails when the device is in another project
   than ``project_tag``, instead of reporting a change that Percepxion can't make.
+- ``lantronix.oob.percepxion_projects``: ``state=absent`` removes the device from its
+  organization and the project. With an organization set, it used to remove the device
+  from the organization only, and failed without one.
+- ``lantronix.oob.percepxion_import_devices`` and ``lantronix.oob.percepxion_users``:
+  return ``unchanged`` instead of ``skipped``. Ansible took that name for its own
+  status, showed the whole task as skipped, and ran no handlers.
 - ``lantronix.oob.slc_config``: fails for every command the SLC doesn't confirm. It
   used to recognize only some refusals.
 - ``lockdown.yml``: targets the ``percepxion_platform`` group or host, as all other

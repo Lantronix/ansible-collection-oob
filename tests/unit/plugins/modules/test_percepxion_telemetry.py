@@ -3,6 +3,7 @@ __metaclass__ = type
 
 from unittest.mock import patch, MagicMock
 from ansible_collections.lantronix.oob.plugins.modules import percepxion_telemetry
+from ansible_collections.lantronix.oob.tests.unit.plugins.modules.percepxion_api import OP, run
 
 _STATUS = "telemetry/cm/status_record/status/"
 MOCK_STATS = {
@@ -31,7 +32,7 @@ def run_module(params, stats=None):
                 mock_conn_cls.return_value = mock_conn
 
                 m = MagicMock()
-                m.params = params
+                m.params = dict({"state": "query"}, **params)
                 m.check_mode = False
                 m._socket_path = "/tmp/fake-socket"
                 mock_mod.return_value = m
@@ -98,3 +99,55 @@ def test_percepxion_telemetry_passes_validate_certs_to_client():
     call_kwargs = mock_cls.call_args[1]
     assert "verify_ssl" in call_kwargs
     assert call_kwargs["verify_ssl"] is False
+
+
+GET, EDIT, SAVE = "/v3/device/get", "/v1/telemetry/stat/edit", "/v1/telemetry/stat/save"
+
+
+UNIT = {"device_id": OP, "serial_num": "1", "device_name": "slc-1"}
+
+
+def choose(params, on=(), **kwargs):
+    answers = {
+        GET: {"result": [dict(UNIT, registered_at="2027-01-02", last_registered_at="2027-01-02T10:00:00Z", last_contacted="2027-01-02T10:00:10Z")]},
+        EDIT: {"record_requested_refresh_rate": 60, "status_record": [
+            {"items": [dict({"name": name}, **({"selected": True} if name in on else {})) for name in sorted(MOCK_STATS)]}]}}
+    return run(percepxion_telemetry, dict({"device_id": OP, "state": "enabled"}, **params), dict(answers, **kwargs.pop("answers", {})), **kwargs)
+
+
+def saved(result):
+    return {item["name"]: item["selected"] for item in result.sent(SAVE)[0]["items"]}
+
+
+def test_enable_everything_then_again():
+    r = choose({}, tenant_id="org-1")
+    assert r["changed"] is True and r["items_changed"] == sorted(MOCK_STATS) and set(saved(r).values()) == {True}
+    r = choose({}, on=MOCK_STATS)
+    assert r["changed"] is False and r["items_changed"] == [] and not r.writes
+
+
+def test_named_items_leave_the_others_alone():
+    r = choose({"metrics": ["cpu", "port:3/status"]}, on=[_STATUS + "uptime"])
+    assert [name for name, on in saved(r).items() if on] == [
+        _STATUS + "resource_cpu", _STATUS + "uptime", "telemetry/port:3/status_record/dp_info/status"]
+    r = choose({"state": "disabled", "metrics": ["uptime"]}, on=[_STATUS + "uptime", _STATUS + "resource_cpu"])
+    assert r["items_changed"] == [_STATUS + "uptime"] and saved(r)[_STATUS + "resource_cpu"] is True
+
+
+def test_interval():
+    r = choose({"interval": 300}, on=MOCK_STATS)
+    assert r["changed"] is True and r.sent(SAVE)[0]["record_requested_refresh_rate"] == 300
+    assert choose({"interval": 5})["failed"]
+
+
+def test_choosing_items_errors():
+    assert "nosuch" in choose({"metrics": ["nosuch"]})["msg"]
+    assert "no telemetry items" in choose({}, answers={EDIT: {}})["msg"]
+    assert "has to connect" in choose({}, answers={GET: {"result": [UNIT]}})["msg"]
+    assert choose({}, answers={GET: {"result": []}})["failed"]
+    assert run(percepxion_telemetry, {"device_id": OP}, {})["failed"]
+
+
+def test_choosing_items_in_check_mode():
+    r = choose({}, check_mode=True)
+    assert r["changed"] is True and not r.writes

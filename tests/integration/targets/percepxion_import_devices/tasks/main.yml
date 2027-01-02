@@ -20,11 +20,11 @@
 - name: Verify already-registered device is skipped (changed=false)
   ansible.builtin.assert:
     that:
-      - skip_result.skipped == [slc_read_serial]
+      - skip_result.unchanged == [slc_read_serial]
       - skip_result.registered | length == 0
       - skip_result.changed is false
     success_msg: "Import idempotency correct: device was skipped (already registered)"
-    fail_msg: "Expected device to be skipped: registered={{ skip_result.registered }}, skipped={{ skip_result.skipped }}"
+    fail_msg: "Expected device to be skipped: registered={{ skip_result.registered }}, unchanged={{ skip_result.unchanged }}"
 
 # --- CHECK_MODE PATH (would-register) ---
 
@@ -44,7 +44,7 @@
     that:
       - checkmode_result.changed is true
       - checkmode_result.registered | length > 0
-      - checkmode_result.skipped | length == 0
+      - checkmode_result.unchanged | length == 0
     success_msg: "check_mode correctly reports changed=true for unregistered device"
     fail_msg: "Unexpected check_mode result: {{ checkmode_result }}"
 

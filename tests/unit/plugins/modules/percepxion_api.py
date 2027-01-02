@@ -36,6 +36,8 @@ CONTRACT = {
     ("POST", "/v1/job/job/search"): ("", "job_group_id device_id " + PAGED),
     ("POST", "/v1/telemetry/result/search"): ("type", "job_group_id device_id " + PAGED),
     ("POST", "/v1/telemetry/stat/view"): ("device_id", "selected"),
+    ("POST", "/v1/telemetry/stat/edit"): ("device_id", ""),
+    ("POST", "/v1/telemetry/stat/save"): ("device_id serial_num record_requested_refresh_rate items", ""),
     ("POST", "/v1/storage/telemetry/history"): ("device_id name from_date to_date", ""),
     ("POST", "/v1/storage/file/devicelog/download"): ("device_id", "log_level"),
     ("POST", "/v1/audit/search"): ("", "from_date to_date username " + PAGED),
@@ -62,7 +64,8 @@ LISTS = {
     "/v3/device/get": "device_id", "/v3/device/unassign": "device_id", "/v3/device/smartgroup/delete": "id",
     "/v3/content/delete": "id", "/v1/job/jobgroup/create": "device_id", "/v1/job/jobgroup/enable": "job_group_id",
     "/v1/job/jobgroup/delete": "job_group_id", "/v1/telemetry/result/search": "job_group_id device_id",
-    "/v1/storage/telemetry/history": "device_id", "/v3/device/tag/delete": "id", "/v3/device/tag/assign": "id device_id",
+    "/v1/storage/telemetry/history": "device_id", "/v1/telemetry/stat/edit": "device_id",
+    "/v1/telemetry/stat/save": "device_id items", "/v3/device/tag/delete": "id", "/v3/device/tag/assign": "id device_id",
     "/v3/device/tag/unassign": "id device_id",
 }
 
@@ -81,7 +84,7 @@ class Result(dict):
 
     @property
     def writes(self):
-        reads = ("/search", "/get", "/view", "/download", "/history")
+        reads = ("/search", "/get", "/view", "/download", "/history", "/stat/edit")
         return [(method, path) for method, path, dummy in self.calls if not path.endswith(reads)]
 
 

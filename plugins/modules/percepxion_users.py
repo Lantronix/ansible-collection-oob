@@ -153,7 +153,7 @@ users:
     - username: contractor
       user_id: 8b0fe7c9-acbf-4d83-a011-4ad9a26eb09b
       enabled: false
-skipped:
+unchanged:
   description: Accounts that were already in the requested state.
   returned: when I(usernames) or I(all_except) is set
   type: list
@@ -246,17 +246,17 @@ def _bulk_enable(module, connection, client, records, state):
                        if u.get("username") and u["username"] not in allow)
 
     to_write = []
-    skipped = []
+    unchanged = []
     for username, record in targets.items():
         if bool(record.get("enabled")) == want_enabled:
-            skipped.append(username)
+            unchanged.append(username)
             continue
         to_write.append({"username": username, "user_id": record["id"], "enabled": want_enabled})
 
     changed = bool(to_write)
     if changed and not module.check_mode:
         client.set_users_enabled([u["user_id"] for u in to_write], enable=want_enabled)
-    module.exit_json(changed=changed, users=to_write, skipped=skipped)
+    module.exit_json(changed=changed, users=to_write, unchanged=unchanged)
 
 
 def _describe(record):

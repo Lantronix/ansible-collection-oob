@@ -25,9 +25,15 @@
 # Sign in with a Project Admin account. Percepxion takes the project from the
 # account, and accepts only the serial number and Device ID of an actual unit.
 #
-# Add the devices to an organization of the project as well:
+# Add the devices to an organization of the project as well. Do this for an SLC: one that
+# connects while it's in no organization sends no telemetry until its Percepxion client restarts.
 #   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_import_devices.yml \
 #     -e "tenant_id=<organization ID>"
+
+# Percepxion collects no telemetry from a new device. To turn it on, which waits up to
+# 10 minutes for the devices to connect:
+#   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_import_devices.yml \
+#     -e "tenant_id=<organization ID>" -e enable_telemetry=true
 
 - name: Import devices into Percepxion
   hosts: percepxion_platform
@@ -36,6 +42,9 @@
   vars:
     # ID of the organization to add the devices to. Leave empty for the project only.
     tenant_id: ""
+
+    # Turn on all telemetry when a device connects. Port states and event rules need it.
+    enable_telemetry: false
 
     # List of devices to import.
     # Each entry requires serial_num, device_id (the 32-character Device ID) and
@@ -67,6 +76,7 @@
         devices: "{{ devices }}"
         state: present
         tenant_id: "{{ tenant_id | default(omit) }}"
+        telemetry: "{{ enable_telemetry | bool }}"
       register: import_result
 
     - name: Display import result
@@ -78,4 +88,5 @@
         msg: >-
           Import complete:
           {{ import_result.registered | default([]) | length }} imported,
-          {{ import_result.skipped | default([]) | length }} already there (skipped).
+          {{ import_result.unchanged | default([]) | length }} already there,
+          telemetry turned on for {{ import_result.telemetry_enabled | default([]) | length }}.

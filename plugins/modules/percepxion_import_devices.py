@@ -19,6 +19,10 @@ description:
 notes:
   - Sign in with a Project Admin account. Percepxion refuses an import by other roles.
   - Percepxion accepts only the serial number and Device ID of an actual Lantronix unit.
+  - Set O(tenant_id) when you import an SLC with a Project Admin account. An SLC that connects to Percepxion while it's
+    in no organization sends no telemetry, also after it joins one, until its Percepxion client restarts.
+  - Percepxion collects no telemetry from a new device until you turn it on, here with O(telemetry) or later with
+    M(lantronix.oob.percepxion_telemetry). Port states and event rules need it.
 options:
   devices:
     description: List of devices to import.
@@ -51,6 +55,21 @@ options:
           - Not used. The device supplies its own key when it connects to Percepxion.
           - Accepted so that playbooks that set it keep working.
         type: str
+  telemetry:
+    description:
+      - Turn on all telemetry for the devices in O(devices).
+      - Percepxion accepts this only after a device has connected, so the task waits for that. An SLC can take five
+        minutes. The task fails when a device doesn't connect in O(connect_timeout) seconds. Run it again to continue.
+      - A device that already has telemetry turned on keeps its selection.
+      - Needs the organization of the devices, in O(tenant_id) for a Project Admin account.
+    type: bool
+    default: false
+    version_added: "1.9.0"
+  connect_timeout:
+    description: Seconds to wait for the devices to connect to Percepxion. Used with O(telemetry).
+    type: int
+    default: 600
+    version_added: "1.9.0"
   project_tag:
     description:
       - Not used. Percepxion takes the project from the account you sign in with.
@@ -77,6 +96,15 @@ EXAMPLES = r"""
         device_name: "slc-datacenter-01"
     tenant_id: 11111111-1111-1111-1111-111111111111
 
+- name: Import an SLC9000 and turn on its telemetry when it connects
+  lantronix.oob.percepxion_import_devices:
+    devices:
+      - serial_num: "SN123456"
+        device_id: "00204A0000000000000000000000EXMP"
+        device_name: "slc-datacenter-01"
+    tenant_id: 11111111-1111-1111-1111-111111111111
+    telemetry: true
+
 # To find serial_num and device_id, run on the SLC CLI:
 #   show px
 # Output includes:
@@ -90,17 +118,28 @@ registered:
   returned: always
   type: list
   elements: str
-skipped:
+unchanged:
   description: Serial numbers of the devices that were already in Percepxion.
   returned: always
   type: list
   elements: str
+telemetry_enabled:
+  description: Device IDs of the devices that had their telemetry turned on, or that would in check mode.
+  returned: when telemetry is true
+  type: list
+  elements: str
 """
+
+import time
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.connection import Connection
-from ansible_collections.lantronix.oob.plugins.module_utils.percepxion_client import PercepxionClient
+from ansible_collections.lantronix.oob.plugins.module_utils.percepxion_client import (
+    RESTART_CLIENT, PercepxionClient, organization_warning, takes_changes)
 from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
+
+
+POLL_SECONDS = 15
 
 
 def _make_client(connection, module):
@@ -125,6 +164,46 @@ def _find(results, serial, device_id):
     return None
 
 
+def turn_on_telemetry(module, client, device_ids, result):
+    """Turn on telemetry for each device once it has connected. Adds the devices to result["telemetry_enabled"]."""
+    done = result["telemetry_enabled"] = []
+    if module.check_mode:
+        # A device that isn't there yet would get it. One that is there may have it already.
+        done.extend(result["registered"])
+        device_ids = [device_id for device_id in device_ids if device_id not in done]
+    waiting = list(device_ids)
+    deadline = time.time() + module.params["connect_timeout"]
+    while waiting:
+        for device in client.get_devices(waiting):
+            if not device.get("tenant"):
+                module.fail_json(msg="Telemetry needs the organization of the device. Set tenant_id. {0} is in no organization."
+                                 .format(device.get("device_name")), **result)
+            if not takes_changes(device):
+                continue
+            try:
+                selection, interval = client.get_telemetry_selection(device["device_id"])
+            except AnsibleLantronixError as exc:
+                if "not support telemetry" not in str(exc).lower():
+                    raise
+                continue  # The device has signed in, but Percepxion doesn't know its telemetry items yet.
+            if not selection:
+                continue
+            if not any(selection.values()):
+                if not module.check_mode:
+                    client.save_telemetry_selection(device, dict.fromkeys(selection, True), interval)
+                done.append(device["device_id"])
+                result["changed"] = True
+            waiting = [device_id for device_id in waiting if device_id.lower() != device["device_id"].lower()]
+        if waiting and (module.check_mode or time.time() >= deadline):
+            break
+        if waiting:
+            time.sleep(POLL_SECONDS)
+    if waiting and not module.check_mode:
+        module.fail_json(msg="No telemetry yet for {0}: not connected to Percepxion after {1} seconds. Check that the device is on and "
+                             "reaches Percepxion. If an SLC says that it's connected, {2}. Then run this task again.".format(
+                                 ", ".join(waiting), module.params["connect_timeout"], RESTART_CLIENT), **result)
+
+
 def main():
     module = AnsibleModule(
         argument_spec=dict(
@@ -135,6 +214,8 @@ def main():
                 device_description=dict(type="str"),
                 device_key=dict(type="str", no_log=True),
             )),
+            telemetry=dict(type="bool", default=False),
+            connect_timeout=dict(type="int", default=600),
             project_tag=dict(type="str"),
             tenant_id=dict(type="str"),
             state=dict(type="str", default="present", choices=["present"]),
@@ -152,7 +233,8 @@ def main():
     client = _make_client(connection, module)
 
     registered = []
-    skipped = []
+    unchanged = []
+    device_ids = []
 
     for device in module.params["devices"]:
         serial = device["serial_num"].strip()
@@ -164,8 +246,10 @@ def main():
         except AnsibleLantronixError as exc:
             module.fail_json(msg="Error searching for device {0}: {1}".format(serial, exc))
 
-        if found:
-            skipped.append(serial)
+        # A device that is in the project only still has to join the organization.
+        if found and (found.get("tenant", True) or not client.tenant_id):
+            unchanged.append(serial)
+            device_ids.append(found.get("device_id") or device_id)
             continue
 
         if not module.check_mode:
@@ -173,10 +257,24 @@ def main():
                 client.import_device(device_id, serial, device["device_name"].strip(), device.get("device_description"))
             except AnsibleLantronixError as exc:
                 module.fail_json(msg="Error importing device {0}: {1}".format(serial, exc),
-                                 changed=bool(registered), registered=registered, skipped=skipped)
+                                 changed=bool(registered), registered=registered, unchanged=unchanged)
+            try:
+                for record in client.get_devices([device_id]):
+                    warning = organization_warning(record)
+                    if warning:
+                        module.warn(warning)
+            except AnsibleLantronixError as exc:
+                module.warn("{0} was imported, but its organization could not be checked: {1}".format(serial, exc))
         registered.append(device_id)
+        device_ids.append(device_id)
 
-    module.exit_json(changed=bool(registered), registered=registered, skipped=skipped)
+    result = dict(changed=bool(registered), registered=registered, unchanged=unchanged)
+    if module.params["telemetry"]:
+        try:
+            turn_on_telemetry(module, client, device_ids, result)
+        except AnsibleLantronixError as exc:
+            module.fail_json(msg="Error turning on telemetry: {0}".format(exc), **result)
+    module.exit_json(**result)
 
 
 if __name__ == "__main__":

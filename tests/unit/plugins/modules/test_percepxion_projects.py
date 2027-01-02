@@ -35,10 +35,10 @@ def test_unknown_device():
 
 def test_without_an_organization_it_joins_the_one_named():
     def get(body):
-        found = [] if "tenant_id" in body else [dict(DEVICE, tenant=[])]
+        found = [] if "tenant_id" in body else [dict(DEVICE, tenant=[], registered_at="2027-01-02T10:00:00Z")]
         return {"total": len(found), "result": found}
     r = run(percepxion_projects, dict(PRESENT, tenant_id="org-2"), {GET: get})
-    assert r["changed"] is True
+    assert r["changed"] is True and "restart its Percepxion client" in r.warnings[0]
     assert r.sent(ASSIGN) == [{"device_id": OP, "serial_num": "0080A3000001", "device_name": "slc-1", "tenant_id": "org-2"}]
 
 
@@ -50,3 +50,15 @@ def test_absent():
 def test_check_mode():
     r = run(percepxion_projects, {"device_id": OP, "state": "absent"}, FOUND, check_mode=True)
     assert r["changed"] is True and not r.writes
+
+
+def test_absent_leaves_the_organization_before_the_project():
+    refused = (400, {"message": ["Device is assigned to a organization"]})
+    r = run(percepxion_projects, {"device_id": OP, "state": "absent"}, dict(FOUND, **{UNASSIGN: [refused, {}, {}]}), tenant_id="org-1")
+    assert r["changed"] is True
+    assert [body.get("tenant_id") for body in r.sent(UNASSIGN)] == [None, "org-1", None]
+
+
+def test_absent_reports_another_refusal():
+    r = run(percepxion_projects, {"device_id": OP, "state": "absent"}, dict(FOUND, **{UNASSIGN: (400, {"message": ["no"]})}))
+    assert r["failed"] and len(r.sent(UNASSIGN)) == 1

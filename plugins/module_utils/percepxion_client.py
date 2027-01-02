@@ -29,6 +29,40 @@ def cli_command_problem(command):
     return None
 
 
+RESTART_CLIENT = ("restart its Percepxion client on the SLC command line: set px client disable, wait until show px status says "
+                  "that the client is not running, then set px client enable")
+
+
+def has_connected(device):
+    """True when the device has connected to Percepxion since it was added."""
+    return (device.get("registered_at") or "0001")[:4] != "0001"
+
+
+def takes_changes(device):
+    """True when the device has reported its status since it last signed in.
+
+    It misses a change that Percepxion sends between the two, such as telemetry being turned on.
+    """
+    signed_in, contacted = [(device.get(key) or "0001")[:19] for key in ("last_registered_at", "last_contacted")]
+    return has_connected(device) and contacted > signed_in
+
+
+def organization_warning(device):
+    """Why a device that was just added may send no telemetry, or None.
+
+    An SLC reads its organization when it signs in to Percepxion. Without one it skips
+    telemetry, and a later assignment doesn't start it.
+    """
+    name = device.get("device_name") or device.get("device_id")
+    if not device.get("tenant"):
+        return ("{0} is in the project, but in no organization. An SLC that connects like this sends no telemetry, also after "
+                "it joins an organization, until its Percepxion client restarts. Set tenant_id to add it to one now.".format(name))
+    if has_connected(device):
+        return ("{0} had connected to Percepxion before it was in the organization, and may send no telemetry. "
+                "If it's an SLC, {1}.".format(name, RESTART_CLIENT))
+    return None
+
+
 class PercepxionClient:
     """REST client for the Percepxion API.
 
@@ -175,9 +209,17 @@ class PercepxionClient:
         except AnsibleLantronixError as exc:
             raise AnsibleLantronixError("the device is now in the project, but not in the organization: {0}".format(exc))
 
-    def unassign_device(self, device_id):
-        # API expects device_id as an array
-        return self._post("/v3/device/unassign", self._scope({"device_id": [device_id]}))
+    def remove_from_project(self, device):
+        """POST /v3/device/unassign. Percepxion keeps a device in the project until it's out of its organizations."""
+        payload = {"device_id": [device["device_id"]]}
+        try:
+            self._post("/v3/device/unassign", payload)
+        except AnsibleLantronixError as exc:
+            if not device.get("tenant") or "assigned to a" not in str(exc).lower():
+                raise
+            for tenant in device["tenant"]:
+                self._post("/v3/device/unassign", dict(payload, tenant_id=tenant["id"]))
+            self._post("/v3/device/unassign", payload)
 
     # --- Ports ---
 
@@ -389,6 +431,24 @@ class PercepxionClient:
             for item in group.get("items") or []
             if item.get("name")
         }
+
+    def get_telemetry_selection(self, device_id):
+        """Every telemetry item the device has: ({full item name: turned on}, seconds between reports)."""
+        result = self._post("/v1/telemetry/stat/edit", self._scope({"device_id": [device_id]}))
+        return {
+            item["name"]: bool(item.get("selected"))
+            for group in result.get("status_record") or []
+            for item in group.get("items") or []
+            if item.get("name")
+        }, result.get("record_requested_refresh_rate") or 60
+
+    def save_telemetry_selection(self, device, selection, interval):
+        return self._post("/v1/telemetry/stat/save", self._scope({
+            "device_id": [device["device_id"]],
+            "serial_num": device["serial_num"],
+            "record_requested_refresh_rate": interval,
+            "items": [{"name": name, "selected": on} for name, on in sorted(selection.items())],
+        }))
 
     def get_telemetry_history(self, device_id, metric, start_time, end_time):
         return self._post("/v1/storage/telemetry/history", self._scope({

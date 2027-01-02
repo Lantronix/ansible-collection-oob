@@ -97,8 +97,8 @@ The minimum supported `ansible-core` version is declared in `meta/runtime.yml`.
 | `lantronix.oob.percepxion_config` | Upload, replace and delete configuration files and templates in the content library |
 | `lantronix.oob.percepxion_jobs` | Send a CLI command to devices as a job, follow it per device, turn jobs on or off, delete them |
 | `lantronix.oob.percepxion_audit_logs` | Security audit log query and device access log export |
-| `lantronix.oob.percepxion_import_devices` | Bulk device import into your project (Project Admin) |
-| `lantronix.oob.percepxion_telemetry` | Device telemetry stats and historical data |
+| `lantronix.oob.percepxion_import_devices` | Bulk device import into your project and organization (Project Admin). Can turn on telemetry when the devices connect |
+| `lantronix.oob.percepxion_telemetry` | Device telemetry stats and historical data, and turning telemetry on or off |
 | `lantronix.oob.percepxion_event_rules` | Create, turn on or off, and delete event rules with email/SMS notification actions |
 | `lantronix.oob.percepxion_device_tags` | Create device tags and assign or unassign them to devices |
 | `lantronix.oob.percepxion_users` | List accounts, create (where the platform allows it), delete, suspend, and resume user accounts; bulk suspend/resume by username or email, allowlist lockdown mode |

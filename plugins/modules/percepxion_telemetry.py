@@ -6,7 +6,7 @@ __metaclass__ = type
 DOCUMENTATION = r"""
 ---
 module: percepxion_telemetry
-short_description: Query telemetry data for devices on Percepxion
+short_description: Read device telemetry from Percepxion, or turn it on and off
 version_added: "1.0.0"
 author:
   - Lantronix Product Team (@lantronix)
@@ -15,20 +15,36 @@ description:
     data for a single metric over the time range.
   - When no time range is provided, returns current telemetry stats for the listed
     metrics.
-  - Read-only; always C(changed=False).
+  - With C(state=enabled) or C(state=disabled), chooses which telemetry items Percepxion collects from the device.
+    Items you don't name stay as they are.
 notes:
   - Historical queries support only a single metric per call. When multiple metrics
     are listed and a time range is given, only the first metric is queried.
   - Percepxion has values only for the telemetry items turned on for the device, and a newly
-    registered device has none. Turn them on in Percepxion, on the device's Telemetry tab.
+    registered device has none. Turn them on with C(state=enabled).
 options:
   device_id:
     description: Percepxion device ID to query.
     type: str
     required: true
+  state:
+    description:
+      - C(query) returns values and changes nothing.
+      - C(enabled) turns on the items in O(metrics), or every item the device has when O(metrics) is not set.
+      - C(disabled) turns them off.
+    type: str
+    default: query
+    choices: [query, enabled, disabled]
+    version_added: "1.9.0"
+  interval:
+    description:
+      - Seconds between two reports of the device, from 30 to 86400. Used with C(state=enabled).
+      - Omit to keep the interval the device has.
+    type: int
+    version_added: "1.9.0"
   metrics:
     description:
-      - Telemetry items to retrieve.
+      - Telemetry items to retrieve, or to turn on or off. Required when C(state=query).
       - C(cpu), C(memory) and C(temperature) stand for the device's C(resource_cpu),
         C(resource_memory) and C(internal_temp) items.
       - Any other device item goes by its own name, such as C(uptime) or C(eth1_link), and an item
@@ -36,7 +52,6 @@ options:
       - A full Percepxion item name, such as C(telemetry/cm/status_record/status/uptime), works too.
     type: list
     elements: str
-    required: true
   start_time:
     description: ISO 8601 start timestamp for historical queries.
     type: str
@@ -65,6 +80,11 @@ EXAMPLES = r"""
       - temperature
   register: result
 
+- name: Collect all telemetry from a device
+  lantronix.oob.percepxion_telemetry:
+    device_id: 00204A0000000000000000000000EXMP
+    state: enabled
+
 - name: Get temperature history for past 24 hours
   lantronix.oob.percepxion_telemetry:
     device_id: dev-001
@@ -88,13 +108,18 @@ history:
     where each device entry has a C(points) list of time-series data. Present when time range given.
   returned: when start_time and end_time are provided
   type: dict
+items_changed:
+  description: Names of the telemetry items that were turned on or off, or would be in check mode.
+  returned: when state is enabled or disabled
+  type: list
+  elements: str
 """
 
 import re
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.connection import Connection
-from ansible_collections.lantronix.oob.plugins.module_utils.percepxion_client import PercepxionClient
+from ansible_collections.lantronix.oob.plugins.module_utils.percepxion_client import PercepxionClient, takes_changes
 from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
 
 
@@ -133,17 +158,50 @@ def _full_name(metric, names=()):
     return None
 
 
+def choose_items(module, client, device_id):
+    """Turn telemetry items on or off. Returns what the module returns."""
+    turn_on = module.params["state"] == "enabled"
+    interval = module.params["interval"]
+    if interval is not None and not 30 <= interval <= 86400:
+        module.fail_json(msg="interval takes a number of seconds from 30 to 86400")
+    device = client.get_device(device_id)
+    if not device:
+        module.fail_json(msg="Your Percepxion account sees no device with the ID {0}.".format(device_id))
+    if not takes_changes(device):
+        module.fail_json(msg="{0} has to connect to Percepxion first, and report its status once. Try again in a few minutes."
+                         .format(device.get("device_name") or device_id))
+    selection, current_interval = client.get_telemetry_selection(device_id)
+    if not selection:
+        module.fail_json(msg="Percepxion lists no telemetry items for {0}.".format(device.get("device_name") or device_id))
+
+    names = list(selection)
+    if module.params["metrics"] is not None:
+        names = [_full_name(metric, selection) for metric in module.params["metrics"]]
+        unknown = [metric for metric, name in zip(module.params["metrics"], names) if name not in selection]
+        if unknown:
+            module.fail_json(msg="This device has no telemetry item named: {0}".format(", ".join(unknown)))
+    changes = sorted(name for name in set(names) if selection[name] != turn_on)
+    interval = interval if interval is not None and turn_on else current_interval
+    changed = bool(changes) or interval != current_interval
+    if changed and not module.check_mode:
+        client.save_telemetry_selection(device, dict(selection, **dict.fromkeys(changes, turn_on)), interval)
+    return dict(changed=changed, items_changed=changes)
+
+
 def main():
     module = AnsibleModule(
         argument_spec=dict(
             project_tag=dict(type="str"),
             tenant_id=dict(type="str"),
             device_id=dict(type="str", required=True),
-            metrics=dict(type="list", elements="str", required=True),
+            state=dict(type="str", default="query", choices=["query", "enabled", "disabled"]),
+            interval=dict(type="int"),
+            metrics=dict(type="list", elements="str"),
             start_time=dict(type="str"),
             end_time=dict(type="str"),
         ),
         required_together=[("start_time", "end_time")],
+        required_if=[("state", "query", ["metrics"])],
         supports_check_mode=True,
     )
 
@@ -156,6 +214,9 @@ def main():
     end_time = module.params.get("end_time")
 
     try:
+        if module.params["state"] != "query":
+            module.exit_json(**choose_items(module, client, device_id))
+            return
         if start_time and end_time:
             name = _full_name(metrics[0]) or _full_name(metrics[0], client.get_telemetry_stats(device_id))
             if name is None:
@@ -174,7 +235,7 @@ def main():
     stats = {metric: values[name] for metric, name in found.items() if name in values}
     missing = [metric for metric in metrics if metric not in stats]
     if not values:
-        module.warn("No telemetry is turned on for this device in Percepxion, so there are no values.")
+        module.warn("No telemetry is turned on for this device in Percepxion, so there are no values. Use state=enabled to turn it on.")
     elif missing:
         module.warn("Percepxion has no value for: {0}".format(", ".join(missing)))
     module.exit_json(changed=False, stats=stats)

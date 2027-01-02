@@ -52,7 +52,7 @@ def test_missing_user_reads_well():
 
 def test_usernames_take_names_and_addresses():
     r = run(percepxion_users, {"usernames": ["netops", "jdoe@example.com", "parked"], "state": "suspended"}, FLEET)
-    assert suspended(r) == ["u-1", "u-2"] and r["skipped"] == ["parked"]
+    assert suspended(r) == ["u-1", "u-2"] and r["unchanged"] == ["parked"]
 
 
 def test_unknown_name_in_a_list_changes_nobody():

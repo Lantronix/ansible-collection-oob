@@ -30,7 +30,8 @@ options:
     description:
       - C(present) ensures that the device is in the project and, when O(tenant_id) is set and the
         device has no organization yet, adds it to that organization.
-      - C(absent) removes the device from the project.
+      - C(absent) removes the device from its organization and from the project. Percepxion then forgets its settings,
+        such as the telemetry turned on for it.
     type: str
     default: present
     choices: [present, absent]
@@ -68,7 +69,7 @@ project_tag:
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.connection import Connection
-from ansible_collections.lantronix.oob.plugins.module_utils.percepxion_client import PercepxionClient
+from ansible_collections.lantronix.oob.plugins.module_utils.percepxion_client import PercepxionClient, organization_warning
 from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
 
 
@@ -125,10 +126,13 @@ def main():
             if changed and not module.check_mode:
                 client.import_device(device["device_id"], device["serial_num"], device["device_name"],
                                      device.get("device_description"))
+                warning = organization_warning(dict(device, tenant=[client.tenant_id]))
+                if warning:
+                    module.warn(warning)
         else:
             changed = True
             if not module.check_mode:
-                client.unassign_device(device_id)
+                client.remove_from_project(device)
     except AnsibleLantronixError as exc:
         module.fail_json(msg=str(exc))
         return

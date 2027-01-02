@@ -5,7 +5,7 @@
 #   Suspends or restores a list of Percepxion user accounts in one API call.
 #   Use it for offboarding, an incident lockdown, or restoring access afterward.
 #   Entries may be usernames or email addresses. Accounts already in the target
-#   state are reported under "skipped".
+#   state are reported under "unchanged".
 #
 # For a full incident lockdown (allowlist mode plus SLC session termination and
 # access restriction) see playbooks/lockdown.yml.
@@ -51,4 +51,4 @@
       ansible.builtin.debug:
         msg: >-
           Changed: {{ result.users | map(attribute='username') | list }}.
-          Already in state: {{ result.skipped }}.
+          Already in state: {{ result.unchanged }}.

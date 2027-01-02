@@ -88,7 +88,7 @@
             msg: >-
               Suspended {{ suspend_result.users | length }} account(s):
               {{ suspend_result.users | map(attribute='username') | list | join(', ') }}.
-              Already disabled: {{ suspend_result.skipped | join(', ') | default('none', true) }}.
+              Already disabled: {{ suspend_result.unchanged | join(', ') | default('none', true) }}.
       rescue:
         - name: Keep the error for the end of the run
           ansible.builtin.set_fact:

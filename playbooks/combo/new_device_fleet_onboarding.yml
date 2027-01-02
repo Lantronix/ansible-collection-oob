@@ -32,6 +32,10 @@
     # ID of the organization to add the devices to. Leave empty for the project only.
     tenant_id: ""
 
+    # Turn on all telemetry when the devices connect to Percepxion, which can take
+    # 10 minutes. Needs tenant_id. Port states and event rules need telemetry.
+    enable_telemetry: false
+
     # ---- Devices to import ----
     # Add one entry per device.
     # serial_num:         Serial number on the device label, S/N in "show px" (required)
@@ -73,6 +77,7 @@
         devices: "{{ devices }}"
         state: present
         tenant_id: "{{ tenant_id | default(omit) }}"
+        telemetry: "{{ enable_telemetry | bool }}"
       register: import_result
 
     - name: Show import summary
@@ -80,7 +85,8 @@
         msg: >-
           Import complete:
           {{ import_result.registered | default([]) | length }} new,
-          {{ import_result.skipped | default([]) | length }} already there (skipped).
+          {{ import_result.unchanged | default([]) | length }} already there,
+          telemetry turned on for {{ import_result.telemetry_enabled | default([]) | length }}.
 
     # ---- Step 2: Create smart group for the new devices ----
     - name: "Step 2: Read the imported devices"
