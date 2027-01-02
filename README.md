@@ -43,7 +43,7 @@ collections:
 To install a specific version, or upgrade to the latest release:
 
 ```bash
-ansible-galaxy collection install lantronix.oob:==1.9.0
+ansible-galaxy collection install lantronix.oob:==1.9.1
 ansible-galaxy collection install lantronix.oob --upgrade
 ```
 

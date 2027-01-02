@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Generate a static Ansible YAML inventory from integration_config.yml.
 
 Uses YAML format so special characters in passwords (e.g. #, !, ^) are

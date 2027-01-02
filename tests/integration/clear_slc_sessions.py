@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Clear all REST API sessions on an SLC9000 via SSH admin web restart.
 
 Reads credentials from tests/integration/integration_config.yml (gitignored).

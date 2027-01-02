@@ -1,4 +1,3 @@
-tests/integration/gen_inventory.py shebang
 plugins/httpapi/percepxion.py validate-modules:missing-gplv3-license
 plugins/httpapi/slc9.py validate-modules:missing-gplv3-license
 plugins/modules/slc_facts.py validate-modules:missing-gplv3-license
@@ -24,7 +23,6 @@ plugins/modules/percepxion_aoob_session.py validate-modules:missing-gplv3-licens
 plugins/modules/percepxion_import_devices.py validate-modules:missing-gplv3-license
 plugins/modules/percepxion_telemetry.py validate-modules:missing-gplv3-license
 plugins/modules/percepxion_ports.py validate-modules:missing-gplv3-license
-tests/integration/clear_slc_sessions.py shebang
 plugins/modules/percepxion_event_rules.py validate-modules:missing-gplv3-license
 plugins/modules/percepxion_device_tags.py validate-modules:missing-gplv3-license
 plugins/modules/percepxion_slc_groups.py validate-modules:missing-gplv3-license
