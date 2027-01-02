@@ -4,6 +4,20 @@ Changelog
 
 .. contents:: Topics
 
+v1.9.1
+======
+
+Release Summary
+---------------
+
+Packaging fix. Modules, roles and playbooks are the same as in 1.9.0.
+
+Bugfixes
+--------
+
+- The sanity ignore files no longer list two test scripts that aren't in the
+  package, so ``ansible-test sanity`` passes on the installed collection.
+
 v1.9.0
 ======
 
