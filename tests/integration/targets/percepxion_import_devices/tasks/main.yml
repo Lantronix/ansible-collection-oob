@@ -10,7 +10,9 @@
 - name: Import already-registered device (expect skipped)
   lantronix.oob.percepxion_import_devices:
     devices:
-      - serial: "{{ slc_read_serial }}"
+      - serial_num: "{{ slc_read_serial }}"
+        device_id: "00000000000000000000000000000000"  # the serial number alone finds it
+        device_name: "already-there"
     tenant_id: "{{ percepxion_tenant_id }}"
   register: skip_result
   delegate_to: percepxion-primary
@@ -18,7 +20,7 @@
 - name: Verify already-registered device is skipped (changed=false)
   ansible.builtin.assert:
     that:
-      - skip_result.skipped | length > 0
+      - skip_result.skipped == [slc_read_serial]
       - skip_result.registered | length == 0
       - skip_result.changed is false
     success_msg: "Import idempotency correct: device was skipped (already registered)"
@@ -29,7 +31,8 @@
 - name: Import non-existent device in check_mode (expect would-register)
   lantronix.oob.percepxion_import_devices:
     devices:
-      - serial: "ANSIBLE-FAKE-SERIAL-99999"
+      - serial_num: "ANSIBLE-FAKE-SERIAL-99999"
+        device_id: "ffffffffffffffffffffffffffffffff"
         device_name: "ansible-test-fake"
     tenant_id: "{{ percepxion_tenant_id }}"
   check_mode: true

@@ -1,85 +1,52 @@
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
-from unittest.mock import patch, MagicMock
 from ansible_collections.lantronix.oob.plugins.modules import percepxion_projects
+from ansible_collections.lantronix.oob.tests.unit.plugins.modules.percepxion_api import OP, run
+
+GET = "/v3/device/get"
+ASSIGN = "/v3/device/assign"
+UNASSIGN = "/v3/device/unassign"
+DEVICE = {"device_id": OP, "serial_num": "0080A3000001", "device_name": "slc-1", "project_tag": "PT-1",
+          "tenant": [{"id": "org-1", "name": "Ops"}]}
+FOUND = {GET: {"total": 1, "result": [DEVICE]}}
+NONE = {GET: {"total": 0, "result": []}}
+PRESENT = {"device_id": OP, "project_tag": "PT-1"}
 
 
-def _make_client(device_project_tag="project-a"):
-    instance = MagicMock()
-    instance.get_device.return_value = {"device_id": "dev-001", "project_tag": device_project_tag}
-    instance.assign_device.return_value = {}
-    instance.unassign_device.return_value = {}
-    return instance
+def test_in_the_project():
+    r = run(percepxion_projects, PRESENT, FOUND)
+    assert r["changed"] is False and r["project_tag"] == "PT-1" and not r.writes
 
 
-def run_module(params, check_mode=False, device_project_tag="project-a"):
-    with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_projects.AnsibleModule") as mock_mod:
-        with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_projects.Connection") as mock_conn_cls:
-            with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_projects.PercepxionClient") as mock_cls:
-                instance = _make_client(device_project_tag)
-                mock_cls.return_value = instance
-
-                mock_conn = MagicMock()
-                mock_conn.get_token.return_value = "test-token"
-                mock_conn.get_csrf_token.return_value = "test-csrf"
-                _conn_opts = {"host": "api.consoleflow.com", "validate_certs": False}
-                mock_conn.get_option.side_effect = _conn_opts.get
-                mock_conn_cls.return_value = mock_conn
-
-                m = MagicMock()
-                m.params = params
-                m.check_mode = check_mode
-                m._socket_path = "/tmp/fake-socket"
-                mock_mod.return_value = m
-
-                percepxion_projects.main()
-                return m, instance, mock_cls
+def test_in_another_project_fails_and_changes_nothing():
+    for state in ("present", "absent"):
+        r = run(percepxion_projects, dict(PRESENT, project_tag="PT-2", state=state), FOUND)
+        assert r["failed"] and "PT-1" in r["msg"] and not r.writes
 
 
-def test_no_change_when_already_assigned():
-    m, client, mock_cls = run_module(
-        {"device_id": "dev-001", "project_tag": "project-a", "state": "present"},
-        device_project_tag="project-a",
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    client.assign_device.assert_not_called()
+def test_unknown_device():
+    invalid = {GET: (400, {"status": 400, "code": "INVALID_INPUT", "message": ["Invalid device found"]})}
+    assert "percepxion_import_devices" in run(percepxion_projects, PRESENT, invalid, tenant_id="org-1")["msg"]
+    assert "percepxion_import_devices" in run(percepxion_projects, PRESENT, NONE)["msg"]
+    r = run(percepxion_projects, dict(PRESENT, state="absent"), NONE)
+    assert r["changed"] is False and r.warnings and not r.writes
 
 
-def test_changed_when_unassigned():
-    m, client, mock_cls = run_module(
-        {"device_id": "dev-001", "project_tag": "project-a", "state": "present"},
-        device_project_tag=None,
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.assign_device.assert_called_once()
+def test_without_an_organization_it_joins_the_one_named():
+    def get(body):
+        found = [] if "tenant_id" in body else [dict(DEVICE, tenant=[])]
+        return {"total": len(found), "result": found}
+    r = run(percepxion_projects, dict(PRESENT, tenant_id="org-2"), {GET: get})
+    assert r["changed"] is True
+    assert r.sent(ASSIGN) == [{"device_id": OP, "serial_num": "0080A3000001", "device_name": "slc-1", "tenant_id": "org-2"}]
 
 
-def test_absent_removes_from_project():
-    m, client, mock_cls = run_module(
-        {"device_id": "dev-001", "project_tag": None, "state": "absent"},
-        device_project_tag="project-a",
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.unassign_device.assert_called_once_with("dev-001")
+def test_absent():
+    r = run(percepxion_projects, {"device_id": OP, "state": "absent"}, FOUND)
+    assert r["changed"] is True and r.sent(UNASSIGN) == [{"device_id": [OP]}]
 
 
-def test_check_mode_blocks_assign():
-    m, client, mock_cls = run_module(
-        {"device_id": "dev-001", "project_tag": "project-a", "state": "present"},
-        check_mode=True,
-        device_project_tag=None,
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.assign_device.assert_not_called()
-
-
-def test_percepxion_projects_passes_validate_certs_to_client():
-    m, _instance, mock_cls = run_module({"device_id": "dev-001", "project_tag": "proj", "state": "present"})
-    call_kwargs = mock_cls.call_args[1]
-    assert "verify_ssl" in call_kwargs
-    assert call_kwargs["verify_ssl"] is False
+def test_check_mode():
+    r = run(percepxion_projects, {"device_id": OP, "state": "absent"}, FOUND, check_mode=True)
+    assert r["changed"] is True and not r.writes

@@ -16,6 +16,7 @@ def run_module(params, check_mode=False):
 
                 mock_conn = MagicMock()
                 mock_conn.get_token.return_value = "test-token"
+                mock_conn.get_verify.return_value = False
                 mock_conn.get_csrf_token.return_value = "test-csrf"
                 _conn_opts = {"host": "api.consoleflow.com", "validate_certs": False}
                 mock_conn.get_option.side_effect = _conn_opts.get

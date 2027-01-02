@@ -235,10 +235,14 @@ def main():
     )
     params = module.params
     for group in params["groups"]:
-        problem = sg.validate_name(group["name"])
+        problem = sg.validate_group(group)
         if problem:
             module.fail_json(msg=problem)
             return
+
+    problem = sg.validate_name(params["revoked_prefix"] + "x")
+    if problem:
+        module.fail_json(msg="revoked_prefix: {0}".format(problem))
 
     present = params["state"] == "present"
     need_rights = present and any(g.get("rights") is not None for g in params["groups"])

@@ -1,6 +1,6 @@
 # lantronix.oob Ansible Collection
 
-Manage Lantronix Out-of-Band infrastructure from Ansible. The `lantronix.oob` collection provides 24 active modules covering SLC9000 device configuration and Percepxion fleet management, the only Ansible collection that automates the full OOB infrastructure stack, not just the appliance.
+Manage Lantronix Out-of-Band infrastructure from Ansible. The `lantronix.oob` collection provides 27 active modules covering SLC9000 device configuration and Percepxion fleet management, the only Ansible collection that automates the full OOB infrastructure stack, not just the appliance.
 
 ## Installation
 
@@ -43,7 +43,7 @@ collections:
 To install a specific version, or upgrade to the latest release:
 
 ```bash
-ansible-galaxy collection install lantronix.oob:==1.8.0
+ansible-galaxy collection install lantronix.oob:==1.9.0
 ansible-galaxy collection install lantronix.oob --upgrade
 ```
 
@@ -72,14 +72,16 @@ The minimum supported `ansible-core` version is declared in `meta/runtime.yml`.
 | Module | What it does |
 |---|---|
 | `lantronix.oob.slc_facts` | Gather hardware/firmware/status facts |
-| `lantronix.oob.slc_users` | Read the sysadmin account and set its password |
+| `lantronix.oob.slc_users` | List local users and their rights, set the sysadmin password |
 | `lantronix.oob.slc_network` | Set ethernet interfaces to DHCP or a static IPv4 address |
 | `lantronix.oob.slc_system` | Set the hostname and description, reboot |
 | `lantronix.oob.slc_device_ports` | Query serial console ports, their status and connections. `held_only`, for ports that wait for a discovery review, requires SLC9000 firmware 9.8.0.0 or later |
-| `lantronix.oob.slc_firmware` | Check firmware version, trigger upgrades |
+| `lantronix.oob.slc_firmware` | Check firmware version, trigger upgrades, choose the boot bank |
+| `lantronix.oob.slc_settings` | Read and enforce settings: LDAP, RADIUS, TACACS+, SNMP, syslog, SSH, date and time, device ports. Saves only what differs |
 | `lantronix.oob.slc_config` | Back up the running config, apply batch commands |
 | `lantronix.oob.slc_managed_devices` | Query devices connected via serial ports |
 | `lantronix.oob.slc_tpm_info` | Read security chip (TPM) health and encrypted storage state. Requires SLC9000 firmware 9.8.0.0 or later |
+| `lantronix.oob.slc_sessions` | List web, web terminal and REST API sessions, and end them |
 | `lantronix.oob.slc_groups` | Keep custom user groups (ports and rights for directory-mapped access) identical on SLC 8000, SLC9000 and EMG console managers over SSH, including delete |
 
 ### Percepxion Fleet Modules
@@ -87,18 +89,19 @@ The minimum supported `ansible-core` version is declared in `meta/runtime.yml`.
 | Module | What it does |
 |---|---|
 | `lantronix.oob.percepxion_facts` | Gather fleet summary and platform facts |
-| `lantronix.oob.percepxion_devices` | Query and update device inventory |
-| `lantronix.oob.percepxion_projects` | Manage device project assignments |
+| `lantronix.oob.percepxion_devices` | Query device inventory |
+| `lantronix.oob.percepxion_ports` | Find console ports across the fleet by discovery state, such as the ones that wait for a review. Requires Percepxion 6.13 or later. Port states require SLC9000 firmware 9.8.0.0 or later |
+| `lantronix.oob.percepxion_projects` | Check a device's project, add it to an organization, or remove it from the project |
 | `lantronix.oob.percepxion_smart_groups` | Create and manage device smart groups |
 | `lantronix.oob.percepxion_firmware` | Fleet firmware compliance report and upgrade |
-| `lantronix.oob.percepxion_config` | Config backup, restore, push at fleet scale |
-| `lantronix.oob.percepxion_jobs` | Job group lifecycle, create, schedule, monitor |
+| `lantronix.oob.percepxion_config` | Upload, replace and delete configuration files and templates in the content library |
+| `lantronix.oob.percepxion_jobs` | Send a CLI command to devices as a job, follow it per device, turn jobs on or off, delete them |
 | `lantronix.oob.percepxion_audit_logs` | Security audit log query and device access log export |
-| `lantronix.oob.percepxion_import_devices` | Bulk device import and project assignment |
+| `lantronix.oob.percepxion_import_devices` | Bulk device import into your project (Project Admin) |
 | `lantronix.oob.percepxion_telemetry` | Device telemetry stats and historical data |
-| `lantronix.oob.percepxion_event_rules` | Create, update, delete event rules and email/SMS notification actions |
+| `lantronix.oob.percepxion_event_rules` | Create, turn on or off, and delete event rules with email/SMS notification actions |
 | `lantronix.oob.percepxion_device_tags` | Create device tags and assign or unassign them to devices |
-| `lantronix.oob.percepxion_users` | Create (where the platform allows it), delete, suspend, and resume user accounts; bulk suspend/resume by username or email, allowlist lockdown mode |
+| `lantronix.oob.percepxion_users` | List accounts, create (where the platform allows it), delete, suspend, and resume user accounts; bulk suspend/resume by username or email, allowlist lockdown mode |
 | `lantronix.oob.percepxion_slc_groups` | Keep custom user groups (ports and rights for directory-mapped access) identical on SLC console managers across the fleet, through Percepxion |
 | `lantronix.oob.percepxion_aoob_session` | *(Deprecated, removed in 2.0.0)* Connect/disconnect endpoints are device-token authenticated, not reachable with user credentials. Use the Percepxion web interface. |
 
@@ -106,12 +109,24 @@ The minimum supported `ansible-core` version is declared in `meta/runtime.yml`.
 
 | Role | What it does |
 |---|---|
-| `lantronix.oob.oob_fleet_inventory` | Queries Percepxion and generates a dynamic Ansible inventory |
+| `lantronix.oob.oob_fleet_inventory` | Queries Percepxion and writes an Ansible inventory file |
 | `lantronix.oob.oob_firmware_audit` | Checks fleet firmware compliance, optionally triggers upgrades |
 | `lantronix.oob.oob_user_management` | Sets the sysadmin password across SLC9000 devices |
 | `lantronix.oob.oob_baseline_config` | Enforces baseline hostname, NTP, and syslog config across SLC fleet |
 | `lantronix.oob.oob_coverage_gate` | Stops a change when the devices it touches have no ready console path through an SLC (NetBox or Nautobot console coverage gate). Its default ready states require SLC9000 firmware 9.8.0.0 or later |
 | `lantronix.oob.oob_slc_groups` | Keeps directory-mapped custom user groups identical on SLC and EMG console managers, over SSH or through Percepxion, chosen per host |
+
+## Fleet Playbooks
+
+These playbooks are in the collection's `playbooks` directory. The header of each one lists its settings.
+
+| Playbook | What it does |
+|---|---|
+| `slc/slc_settings.yml` | Enforces one set of settings on all your SLC9000 devices. Add `--check` to see which devices differ |
+| `slc/slc_firmware_upgrade.yml` | Upgrades SLC9000 firmware in batches, one device first. Backs up each device, checks it after the reboot, and goes back to the previous version when a check fails |
+| `percepxion/percepxion_ports.yml` | Reports the console ports across the fleet that wait for a review |
+| `combo/access_review.yml` | Writes accounts, rights, sign-in settings, sessions and audit logs from your SLCs and Percepxion to files for a periodic access review |
+| `lockdown.yml` | Suspends Percepxion accounts and ends SLC sessions during an incident |
 
 ## NetBox Integration
 
@@ -225,9 +240,9 @@ slc_devices:
 
 ```yaml
 # inventory.yml
-percepxion:
+percepxion_platform:
   hosts:
-    percepxion_platform:
+    percepxion:
       ansible_host: api.percepxion.ai
   vars:
     ansible_network_os: lantronix.oob.percepxion
@@ -235,7 +250,7 @@ percepxion:
     ansible_httpapi_use_ssl: true
     ansible_user: "{{ vault_percepxion_user }}"
     ansible_password: "{{ vault_percepxion_password }}"
-    percepxion_project_tag: "prod-datacenter-east"   # optional, scopes all ops to project
+    percepxion_project_tag: "MYSTQ_PT_<UUID>"   # optional, limits device lists to one project
     percepxion_tenant_id: "34f5c98e-..."             # optional, Project Admin only
 ```
 
@@ -263,7 +278,7 @@ This collection includes two httpapi connection plugins:
 - **`lantronix.oob.slc9`**, authenticates to SLC9000 REST API v2 via session token
 - **`lantronix.oob.percepxion`**, authenticates to Percepxion API with Bearer token and CSRF token handling
 
-Both plugins handle login, token management, and error translation automatically. You do not call them directly; set `ansible_network_os` in your inventory.
+Both plugins handle login, token management, and error translation automatically. They verify certificates by default. For an SLC or an on-premises Percepxion with a certificate from your own CA, set `ansible_httpapi_ca_path` to the CA file (`ansible.netcommon` 5.2.0 or later) instead of turning verification off. You do not call them directly; set `ansible_network_os` in your inventory.
 
 For SSH CLI access, the collection also includes terminal and cliconf plugins named **`lantronix.oob.slc`** for SLC 8000, SLC9000 and EMG console managers. Use them with `ansible_connection: ansible.netcommon.network_cli` and `ansible_network_os: lantronix.oob.slc`, for example with `ansible.netcommon.cli_command`. Commands apply immediately on the console manager, and output paging must be off for the account Ansible uses (the factory default).
 
@@ -281,6 +296,8 @@ compose:
   ansible_network_os: "'lantronix.oob.slc'"
   ansible_connection: "'ansible.netcommon.network_cli'"
 ```
+
+Host names come from Percepxion, and anyone who can rename a device there can give it the name of a host you have variables for. Set `hostname_source: device_id` if your inventory mixes this plugin with other hosts that have credentials of their own.
 
 Set `LANTRONIX_PERCEPXION_USERNAME` and `LANTRONIX_PERCEPXION_PASSWORD` in the environment, and supply SSH credentials for the console managers through group or host variables (Ansible Vault recommended).
 
@@ -309,7 +326,7 @@ Before you use it:
 - Turn on SSH for each console port on the SLC. It's off by default.
 - Turn off **Show Lines on Connecting** for each console port, for example `set deviceport port 1-16 showlines disable`. With it on, the SLC replays recent console output to each new session, and an old error in that output stops the play.
 - Use a device login that lands in privileged mode. If the device needs an enable password, also set `ansible_become: true`, `ansible_become_method: enable` and `ansible_become_password`.
-- Record the SLC's SSH host keys for those ports and keep host key checking on, for example `ssh-keyscan -p 3014 slc-01.example.com`. Whoever can edit an SLC's address in NetBox or Nautobot decides where the SLC login is sent.
+- Record the SLC's SSH host keys for those ports and keep host key checking on, for example `ssh-keyscan -p 3014 slc-01.example.com`. Whoever can edit an SLC's address in NetBox or Nautobot decides where the SLC login is sent, and whoever can edit a console cable decides which device gets the `console_path` login. Limit who can edit both.
 - Install the collection for each device's platform, such as `cisco.ios`.
 - If the same devices are also in an inventory that reaches them over the network, set `host_name_suffix`, because this plugin sets `ansible_host` to the SLC.
 
@@ -329,14 +346,14 @@ The header of `playbooks/console_gated_change.yml` lists its settings and shows 
 
 ## Percepxion Project and Tenant Scoping
 
-The Percepxion API supports multi-project and multi-tenant deployments. Set these as inventory connection variables, all Percepxion modules inherit them automatically:
+Percepxion takes the project from the account you sign in with. To work in several projects, use one inventory host per account. Two inventory variables narrow what the modules do:
 
 ```yaml
-percepxion_project_tag: "prod-east"       # scope all ops to this project
-percepxion_tenant_id: "uuid-here"         # required only for Project Admins
+percepxion_tenant_id: "uuid-here"            # the organization; only for Project Admins
+percepxion_project_tag: "MYSTQ_PT_<UUID>"    # limits percepxion_devices and percepxion_facts to one project
 ```
 
-To operate across multiple projects, loop over inventory groups rather than module arguments.
+The project tag is the `project_tag` value that `percepxion_devices` returns for a device. The other modules don't use it.
 
 ## Contributing
 

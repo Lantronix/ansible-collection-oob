@@ -1,6 +1,6 @@
 namespace: lantronix
 name: oob
-version: 1.8.0
+version: 1.9.0
 readme: README.md
 description: Ansible collection for Lantronix Out-of-Band infrastructure (SLC9000 + Percepxion)
 license:
@@ -33,6 +33,10 @@ build_ignore:
   - tests/integration/integration_config.yml
   - tests/integration/integration_config.vault.yml
   - tests/integration/lab-inventory
+  - tests/integration/gen_inventory.py
+  - tests/integration/clear_slc_sessions.py
+  - tests/integration/run-all.sh
+  - tests/integration/run-target.sh
   - requirements.yml
   - venv
   - venv/*

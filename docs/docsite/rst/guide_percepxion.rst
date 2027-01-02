@@ -20,9 +20,9 @@ inventory:
 
 .. code-block:: yaml
 
-   percepxion:
+   percepxion_platform:
      hosts:
-       percepxion_platform:
+       percepxion:
          ansible_host: api.percepxion.ai
      vars:
        ansible_network_os: lantronix.oob.percepxion
@@ -41,20 +41,18 @@ and caches both the ``x-mystq-token`` and ``x-csrf-token`` from the response.
 Both tokens are injected on all subsequent requests. You do not manage tokens
 directly.
 
-A 403 response may indicate an expired session. Re-run the playbook; the
-plugin will re-authenticate automatically.
+When Percepxion ends the session, for example because the same account signed in
+somewhere else, the modules sign in again and repeat the request once.
 
 Project and Tenant Scoping
 ---------------------------
 
-Percepxion supports multi-project and multi-tenant deployments.
+Percepxion takes the project from the account you sign in with. To work in
+several projects, use one inventory host per account.
 
-- ``percepxion_project_tag`` scopes all device operations to a named project.
-- ``percepxion_tenant_id`` is required only when authenticating as a Project Admin.
-
-Set these as inventory connection variables. All Percepxion modules inherit
-them automatically. To operate across multiple projects, loop over inventory
-groups rather than passing project identifiers as module arguments.
+- ``percepxion_tenant_id`` names the organization. Only a Project Admin needs it.
+- ``percepxion_project_tag`` limits ``percepxion_devices`` and ``percepxion_facts``
+  to one project. The other modules don't use it.
 
 The ``project_tag`` value is Percepxion's internal project identifier, format
 is ``MYSTQ_PT_<UUID>`` (e.g. ``MYSTQ_PT_xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx``).
@@ -83,9 +81,11 @@ Available Modules
    * - :ref:`lantronix.oob.percepxion_facts <ansible_collections.lantronix.oob.percepxion_facts_module>`
      - Gather fleet summary and platform facts
    * - :ref:`lantronix.oob.percepxion_devices <ansible_collections.lantronix.oob.percepxion_devices_module>`
-     - Query and update device inventory
+     - Query device inventory
+   * - :ref:`lantronix.oob.percepxion_ports <ansible_collections.lantronix.oob.percepxion_ports_module>`
+     - Find console ports across the fleet by discovery state
    * - :ref:`lantronix.oob.percepxion_projects <ansible_collections.lantronix.oob.percepxion_projects_module>`
-     - Manage device project assignments
+     - Check a device's project, or remove it from the project
    * - :ref:`lantronix.oob.percepxion_users <ansible_collections.lantronix.oob.percepxion_users_module>`
      - Manage Percepxion users and roles
    * - :ref:`lantronix.oob.percepxion_smart_groups <ansible_collections.lantronix.oob.percepxion_smart_groups_module>`
@@ -93,15 +93,15 @@ Available Modules
    * - :ref:`lantronix.oob.percepxion_firmware <ansible_collections.lantronix.oob.percepxion_firmware_module>`
      - Fleet firmware compliance report and upgrade
    * - :ref:`lantronix.oob.percepxion_config <ansible_collections.lantronix.oob.percepxion_config_module>`
-     - Config backup, restore, push at fleet scale
+     - Upload, replace and delete configuration files
    * - :ref:`lantronix.oob.percepxion_jobs <ansible_collections.lantronix.oob.percepxion_jobs_module>`
-     - Job group lifecycle, create, schedule, monitor
+     - Send a CLI command to devices as a job, and manage jobs
    * - :ref:`lantronix.oob.percepxion_audit_logs <ansible_collections.lantronix.oob.percepxion_audit_logs_module>`
      - Security audit log query and device access log export
    * - :ref:`lantronix.oob.percepxion_aoob_session <ansible_collections.lantronix.oob.percepxion_aoob_session_module>`
      - Initiate and terminate OOB sessions
    * - :ref:`lantronix.oob.percepxion_import_devices <ansible_collections.lantronix.oob.percepxion_import_devices_module>`
-     - Bulk device import and project assignment
+     - Bulk device import into your project
    * - :ref:`lantronix.oob.percepxion_telemetry <ansible_collections.lantronix.oob.percepxion_telemetry_module>`
      - Device telemetry stats and historical data
 
@@ -144,4 +144,5 @@ Percepxion Version Requirements
 --------------------------------
 
 This collection requires **Percepxion 6.12 or later**. Earlier versions do not
-support the v3 device API endpoints used by most Percepxion modules.
+support the v3 device API endpoints used by most Percepxion modules. The
+``percepxion_ports`` module requires Percepxion 6.13 or later.

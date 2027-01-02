@@ -72,6 +72,7 @@
             - "{{ cable_sync_device_id }}"
         status_code: 202
         validate_certs: "{{ cable_sync_validate_certs }}"
+        follow_redirects: none
       register: cable_sync_netbox
       no_log: true
       when: cable_sync_netbox_url | length > 0
@@ -93,6 +94,7 @@
               Authorization: "Token {{ cable_sync_nautobot_token }}"
               Accept: application/json
             validate_certs: "{{ cable_sync_validate_certs }}"
+            follow_redirects: none
           register: cable_sync_nautobot_jobs
           no_log: true
 
@@ -109,6 +111,7 @@
               cable_sync_nautobot_jobs.json.results[0].id }}&status=PENDING&status=STARTED&limit=1
             headers: *cable_sync_nautobot_headers
             validate_certs: "{{ cable_sync_validate_certs }}"
+            follow_redirects: none
           register: cable_sync_nautobot_active
           no_log: true
 
@@ -123,6 +126,7 @@
                 dryrun: false
             status_code: [200, 201]
             validate_certs: "{{ cable_sync_validate_certs }}"
+            follow_redirects: none
           register: cable_sync_nautobot_run
           no_log: true
           when: cable_sync_nautobot_active.json.count | int == 0

@@ -385,12 +385,15 @@
         netbox_url: "{{ netbox_url }}"
         netbox_token: "{{ netbox_token }}"
         validate_certs: "{{ netbox_validate_certs }}"
-        data:
-          device: "{{ nb_name }}"
-          name: "{{ 'Port-%02d' | format(item.id | int) }}"
-          type: "{{ 'usb-a' if item.type == 'usb' else 'rj-45' }}"
-          label: "{{ '' if item.name == ('Port-%02d' | format(item.id | int)) else item.name }}"
-          description: "{{ item.md_name | default('') }}"
+        # From SLC9000 firmware 9.8.0.0 on, md_name is the attached device, or the text null without one.
+        # Earlier firmware always leaves it empty, so the NetBox description is left alone.
+        data: >-
+          {{ {'device': nb_name,
+              'name': 'Port-%02d' | format(item.id | int),
+              'type': 'usb-a' if item.type == 'usb' else 'rj-45',
+              'label': '' if item.name == ('Port-%02d' | format(item.id | int)) else item.name}
+             | combine({'description': '' if item.md_name == 'null' else item.md_name}
+                       if item.md_name | default('', true) | length > 0 else {}) }}
         state: present
       delegate_to: localhost
       loop: "{{ slc_ports.ports }}"

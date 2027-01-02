@@ -6,18 +6,22 @@ __metaclass__ = type
 DOCUMENTATION = r"""
 ---
 module: percepxion_import_devices
-short_description: Register and assign devices to Percepxion
+short_description: Import devices into Percepxion
 version_added: "1.0.0"
 author:
   - Lantronix Product Team (@lantronix)
 description:
-  - Registers one or more devices in Percepxion using POST /v1/device/register,
-    then assigns them to a project.
-  - Checks whether each device is already registered (by serial_num) before
-    calling register; skips already-registered devices.
+  - Imports one or more devices by serial number and Device ID, as the Import Device
+    screen in Percepxion does.
+  - Looks each device up first, and skips one that your account already sees with the
+    same serial number or Device ID.
+  - With O(tenant_id), a device joins your project first and then that organization.
+notes:
+  - Sign in with a Project Admin account. Percepxion refuses an import by other roles.
+  - Percepxion accepts only the serial number and Device ID of an actual Lantronix unit.
 options:
   devices:
-    description: List of device descriptors to register.
+    description: List of devices to import.
     type: list
     elements: dict
     required: true
@@ -26,15 +30,13 @@ options:
         description:
           - Hardware serial number of the device (the manufacturer serial ID).
           - Found on the device label or via C(show px) on the SLC CLI (shown as C(S/N)).
-          - Maps to the C(serial_num) field in the Percepxion v1 API.
         type: str
         required: true
       device_id:
         description:
           - The unique 32-character Percepxion Device ID assigned by Lantronix.
           - Found via C(show px) on the SLC CLI (shown as C(Device ID)).
-          - Maps to the C(device_id) field in the Percepxion v1 API.
-          - Required for registration; do not confuse with the hardware serial number.
+          - Not the hardware serial number.
         type: str
         required: true
       device_name:
@@ -46,12 +48,13 @@ options:
         type: str
       device_key:
         description:
-          - Device authentication key used when the device calls home to Percepxion.
-          - Leave blank for manual user-initiated imports; the device supplies this
-            automatically when it registers itself.
+          - Not used. The device supplies its own key when it connects to Percepxion.
+          - Accepted so that playbooks that set it keep working.
         type: str
   project_tag:
-    description: Project to assign newly registered devices to.
+    description:
+      - Not used. Percepxion takes the project from the account you sign in with.
+      - Accepted so that playbooks that set it keep working.
     type: str
   state:
     description: Only C(present) is supported. Devices are never deleted via this module.
@@ -66,29 +69,29 @@ options:
 """
 
 EXAMPLES = r"""
-- name: Register SLC9000 devices in Percepxion
+- name: Import SLC9000 devices into Percepxion
   lantronix.oob.percepxion_import_devices:
     devices:
       - serial_num: "SN123456"
-        device_id: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
+        device_id: "00204A0000000000000000000000EXMP"
         device_name: "slc-datacenter-01"
-    project_tag: dc1-project
+    tenant_id: 11111111-1111-1111-1111-111111111111
 
 # To find serial_num and device_id, run on the SLC CLI:
 #   show px
 # Output includes:
 #   S/N: SN123456              <- use as serial_num
-#   Device ID: a1b2c3d4...    <- use as device_id (32 chars)
+#   Device ID: 00204A...      <- use as device_id (32 chars)
 """
 
 RETURN = r"""
 registered:
-  description: List of device IDs newly registered in this run.
+  description: Device IDs of the devices imported in this run, or that would be in check mode.
   returned: always
   type: list
   elements: str
 skipped:
-  description: List of serial numbers that were already registered and skipped.
+  description: Serial numbers of the devices that were already in Percepxion.
   returned: always
   type: list
   elements: str
@@ -107,20 +110,43 @@ def _make_client(connection, module):
         csrf_token=connection.get_csrf_token(),
         project_tag=module.params.get("project_tag") or connection.get_project_tag(),
         tenant_id=module.params.get("tenant_id") or connection.get_tenant_id(),
-        verify_ssl=connection.get_option("validate_certs"),
+        verify_ssl=connection.get_verify(),
+        renew=connection.renew_token,
     )
+
+
+def _find(results, serial, device_id):
+    """The device with this serial number or Device ID. The search matches parts of a value too."""
+    for found in results:
+        if (found.get("serial_num") or "").lower() == serial.lower():
+            return found
+        if (found.get("device_id") or "").lower() == device_id.lower():
+            return found
+    return None
 
 
 def main():
     module = AnsibleModule(
         argument_spec=dict(
-            devices=dict(type="list", elements="dict", required=True),
+            devices=dict(type="list", elements="dict", required=True, options=dict(
+                serial_num=dict(type="str", required=True),
+                device_id=dict(type="str", required=True),
+                device_name=dict(type="str", required=True),
+                device_description=dict(type="str"),
+                device_key=dict(type="str", no_log=True),
+            )),
             project_tag=dict(type="str"),
             tenant_id=dict(type="str"),
             state=dict(type="str", default="present", choices=["present"]),
         ),
         supports_check_mode=True,
     )
+
+    # An empty value would match every device in the search below, and the device would count as already there.
+    for number, device in enumerate(module.params["devices"], start=1):
+        empty = [key for key in ("serial_num", "device_id", "device_name") if not device[key].strip()]
+        if empty:
+            module.fail_json(msg="Device {0} in the list has no {1}".format(number, ", ".join(empty)))
 
     connection = Connection(module._socket_path)
     client = _make_client(connection, module)
@@ -129,27 +155,26 @@ def main():
     skipped = []
 
     for device in module.params["devices"]:
-        serial = device.get("serial_num", "")
+        serial = device["serial_num"].strip()
+        device_id = device["device_id"].strip()
         try:
-            existing = client.search_devices(search_string=serial)
+            found = None
+            for value in (serial, device_id):
+                found = found or _find(client.search_devices(search_string=value).get("search_results") or [], serial, device_id)
         except AnsibleLantronixError as exc:
             module.fail_json(msg="Error searching for device {0}: {1}".format(serial, exc))
 
-        if existing.get("total_results", 0) > 0:
+        if found:
             skipped.append(serial)
             continue
 
         if not module.check_mode:
             try:
-                result = client.register_device(device)
-                device_id = result.get("device_id")
-                if device_id and module.params.get("project_tag"):
-                    client.assign_device(device_id, project_tag=module.params["project_tag"])
-                registered.append(device_id or serial)
+                client.import_device(device_id, serial, device["device_name"].strip(), device.get("device_description"))
             except AnsibleLantronixError as exc:
-                module.fail_json(msg="Error registering device {0}: {1}".format(serial, exc))
-        else:
-            registered.append(serial)
+                module.fail_json(msg="Error importing device {0}: {1}".format(serial, exc),
+                                 changed=bool(registered), registered=registered, skipped=skipped)
+        registered.append(device_id)
 
     module.exit_json(changed=bool(registered), registered=registered, skipped=skipped)
 

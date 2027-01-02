@@ -3,126 +3,149 @@
 # Persona: IT Operations bringing a batch of new SLC9000s under Percepxion management
 #
 # What this does (in order):
-#   1. Register devices in Percepxion by serial number (skips already-registered)
-#   2. Assign all registered devices to a named project
-#   3. Create a smart group targeting the new devices
-#   4. Run a firmware compliance check against the smart group
+#   1. Import the devices into your Percepxion project (skips the ones already there)
+#   2. Create a smart group of the devices in that project
+#   3. Compare each device's firmware with the version you want
+#
+# A device reports its firmware once it has connected to Percepxion. One that
+# hasn't connected yet is listed as not reporting; run the playbook again later.
+#
+# Sign in with a Project Admin account. Percepxion takes the project from the account.
 #
 # Why this combo?
-#   No single role covers the full new-device onboarding path. The oob_firmware_audit
-#   role assumes the smart group already exists. This playbook handles the full
-#   sequence from raw device serial to monitored fleet member.
+#   No single role covers the full new-device onboarding path. This playbook handles
+#   the sequence from serial number to a fleet member with a known firmware version.
 #
 # Run:
 #   ansible-playbook -i inventory.yml playbooks/combo/new_device_fleet_onboarding.yml
 #
 # After completion:
-#   - Check percepxion_firmware compliance output for non-compliant devices
-#   - Run percepxion_firmware.yml with run_update=true to remediate if needed
+#   - Update the devices listed as on another version
+#   - Run it again when the devices that weren't reporting have connected
 
 - name: Onboard new SLC9000 devices into Percepxion
   hosts: percepxion_platform
   gather_facts: false
 
   vars:
-    # ---- Target project ----
-    # Project tag to assign newly registered devices to.
-    target_project: "datacenter-east"
-
-    # Tenant ID for Project Admin operations. Leave empty for standard users.
+    # ---- Organization ----
+    # ID of the organization to add the devices to. Leave empty for the project only.
     tenant_id: ""
 
-    # ---- Devices to register ----
+    # ---- Devices to import ----
     # Add one entry per device.
-    # device_id:          Serial number or unique hardware identifier (required)
-    # device_key:         32-character hex activation key from the Percepxion portal (required)
+    # serial_num:         Serial number on the device label, S/N in "show px" (required)
+    # device_id:          32-character Device ID, also in "show px" (required)
     # device_name:        Friendly name shown in Percepxion (required)
     # device_description: Optional free-text label (model, location, rack, etc.)
     devices:
-      - device_id: "SN000001"
-        device_key: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
+      - serial_num: "SN000001"
+        device_id: "00204A0000000000000000000000EXMP"
         device_name: "slc-datacenter-01"
         device_description: "SLC9016, DC East, rack 3"
-      - device_id: "SN000002"
-        device_key: "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5"
+      - serial_num: "SN000002"
+        device_id: "00204A0000000000000000000001EXMP"
         device_name: "slc-datacenter-02"
         device_description: "SLC9032, DC East, rack 4"
       # Add more devices here:
-      # - device_id: "SN000003"
-      #   device_key: "c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6"
+      # - serial_num: "SN000003"
+      #   device_id: "00204A0000000000000000000002EXMP"
       #   device_name: "slc-datacenter-03"
       #   device_description: "SLC9016, DC East, rack 5"
 
     # ---- Smart group ----
     # A smart group is created to target these devices for fleet operations.
-    # The query_string below matches devices by project. Adjust if needed.
-    smart_group_name: "new-fleet-{{ target_project }}"
-    smart_group_query: "project:{{ target_project }}"
+    # Leave smart_group_query empty to match every device in the project of the
+    # imported devices, or set a search such as "device_name:slc-datacenter*".
+    smart_group_name: "new-fleet"
+    smart_group_query: ""
 
     # ---- Firmware compliance check ----
     # Target firmware version to check compliance against after onboarding.
     # Get the current shipping version from the Lantronix support portal.
-    target_firmware_version: "9.7.0.2R1"
+    target_firmware_version: "9.8.0.0R19"
 
   tasks:
 
-    # ---- Step 1: Register devices ----
-    - name: "Step 1: Register devices in Percepxion ({{ devices | length }})"
+    # ---- Step 1: Import devices ----
+    - name: "Step 1: Import devices into Percepxion ({{ devices | length }})"
       lantronix.oob.percepxion_import_devices:
         devices: "{{ devices }}"
-        project_tag: "{{ target_project }}"
         state: present
         tenant_id: "{{ tenant_id | default(omit) }}"
       register: import_result
 
-    - name: Show registration summary
+    - name: Show import summary
       ansible.builtin.debug:
         msg: >-
-          Registration complete:
+          Import complete:
           {{ import_result.registered | default([]) | length }} new,
-          {{ import_result.skipped | default([]) | length }} already registered (skipped).
+          {{ import_result.skipped | default([]) | length }} already there (skipped).
 
     # ---- Step 2: Create smart group for the new devices ----
+    - name: "Step 2: Read the imported devices"
+      lantronix.oob.percepxion_devices:
+        search_string: "{{ item.serial_num }}"
+        tenant_id: "{{ tenant_id | default(omit) }}"
+      loop: "{{ devices }}"
+      loop_control:
+        label: "{{ item.device_name }}"
+      register: fw_result
+
+    - name: Find the project of the imported devices
+      ansible.builtin.set_fact:
+        found_project: >-
+          {{ fw_result.results | map(attribute='devices') | flatten
+             | selectattr('serial_num', 'in', devices | map(attribute='serial_num') | list)
+             | map(attribute='project_tag') | reject('none') | list | first | default('') }}
+
+    - name: Require a search for the smart group
+      ansible.builtin.assert:
+        that: smart_group_query | length > 0 or found_project | length > 0 or ansible_check_mode
+        fail_msg: "Percepxion returned no project for the imported devices. Set smart_group_query."
+        quiet: true
+
     - name: "Step 2: Create smart group '{{ smart_group_name }}'"
       lantronix.oob.percepxion_smart_groups:
         name: "{{ smart_group_name }}"
-        query_string: "{{ smart_group_query }}"
-        project_tag: "{{ target_project }}"
+        query_string: "{{ smart_group_query or 'project_tag:' ~ found_project }}"
         state: present
         tenant_id: "{{ tenant_id | default(omit) }}"
       register: sg_result
+      when: smart_group_query | length > 0 or found_project | length > 0
 
     - name: Show smart group result
       ansible.builtin.debug:
         msg: >-
           Smart group '{{ smart_group_name }}' ready
-          (changed={{ sg_result.changed }}, id={{ sg_result.smart_group_id | default('see output') }})
+          (changed={{ sg_result.changed }}, id={{ sg_result.group_id | default('none in check mode') }})
+      when: sg_result is not skipped
 
     # ---- Step 3: Firmware compliance check ----
-    - name: "Step 3: Check firmware compliance against {{ target_firmware_version }}"
-      lantronix.oob.percepxion_firmware:
-        smart_group_id: "{{ sg_result.smart_group_id }}"
-        firmware_version: "{{ target_firmware_version }}"
-        state: check
-        project_tag: "{{ target_project }}"
-        tenant_id: "{{ tenant_id | default(omit) }}"
-      register: fw_result
-      when: sg_result.smart_group_id is defined
+    - name: "Step 3: Sort the devices by firmware version"
+      ansible.builtin.set_fact:
+        on_target: "{{ reported | selectattr('firmware', 'equalto', target_firmware_version) | map(attribute='name') | list }}"
+        on_another: "{{ reported | rejectattr('firmware', 'in', ['', target_firmware_version]) | map(attribute='both') | list }}"
+        not_reporting: "{{ reported | selectattr('firmware', 'equalto', '') | map(attribute='name') | list }}"
+      vars:
+        reported: >-
+          {%- set out = [] -%}
+          {%- for r in fw_result.results -%}
+          {%- set found = r.devices | selectattr('serial_num', 'equalto', r.item.serial_num) | list | first | default({}) -%}
+          {%- set firmware = (found.attributes | default({}, true)).firmware_ver | default('', true) -%}
+          {%- set _ = out.append({'name': r.item.device_name, 'firmware': firmware, 'both': r.item.device_name ~ ' ' ~ firmware}) -%}
+          {%- endfor -%}
+          {{ out }}
 
     - name: Show firmware compliance summary
       ansible.builtin.debug:
-        msg: >-
-          Firmware check complete.
-          Compliant: {{ (fw_result.compliant_devices | default([])) | length }},
-          Non-compliant: {{ (fw_result.non_compliant_devices | default([])) | length }}.
-          {{ 'All devices are on target firmware.' if (fw_result.non_compliant_devices | default([])) | length == 0
-             else 'Run percepxion_firmware.yml with run_update=true to remediate.' }}
-      when: fw_result is defined
+        msg:
+          - "On {{ target_firmware_version }}: {{ on_target | join(', ') | default('none', true) }}"
+          - "On another version: {{ on_another | join(', ') | default('none', true) }}"
+          - "Not reporting a version yet: {{ not_reporting | join(', ') | default('none', true) }}"
 
     - name: Fleet onboarding complete
       ansible.builtin.debug:
         msg: >-
-          Onboarding complete. Project={{ target_project }},
-          smart_group={{ smart_group_name }},
-          smart_group_id={{ sg_result.smart_group_id | default('see output') }}.
-          Save the smart_group_id for use with percepxion_firmware.yml.
+          Onboarding complete. Smart_group={{ smart_group_name }},
+          smart_group_id={{ sg_result.group_id | default('none in check mode') }}.

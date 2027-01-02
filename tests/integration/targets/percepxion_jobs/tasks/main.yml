@@ -1,10 +1,7 @@
 ---
 # Read-only smoke test for percepxion_jobs.
 #
-# KNOWN LIMITATION: /v1/job/jobgroup/create requires a full operation payload
-# (type, subtype, op_code, operation, device_id) specific to the job action.
-# The module's create/delete interface doesn't match the API's required payload
-# structure. CRUD coverage lives in unit tests.
+# Creating a job sends a command to a device, so unit tests cover create, enable and delete.
 # This test validates the search (query) path runs without error.
 # tenant_id must be passed explicitly -- connection.get_tenant_id() returns None.
 
@@ -26,7 +23,5 @@
     fail_msg: "percepxion_jobs query did not return expected keys: {{ query_result }}"
 
 # UNTESTED STATES:
-# - state=present (create job group): create requires full operation payload (type, subtype, op_code, operation,
-#   device_id). API payload structure does not match the module's current interface. CRUD lives in unit tests.
-# - state=absent (delete job group): delete path exists in module but not tested in integration (no create).
-# - job group with actual device operation results: job_logs fields not asserted beyond is iterable.
+# - state=present and state=absent: covered by unit tests only.
+# - a job with results: job_logs fields not asserted beyond is iterable.

@@ -1,0 +1,289 @@
+---
+# slc_firmware_upgrade, Staged SLC9000 firmware upgrade with fallback
+#
+# What this does, on each SLC9000:
+#   1. Skips a device that already runs the version, and stops on an older version
+#      or an update in progress. SLC firmware doesn't support downgrades.
+#   2. Saves the running configuration to backup_dir on the control node.
+#   3. Installs the version on the other boot bank. The device keeps running, and
+#      copies its configuration to that bank.
+#   4. Reboots into the new version and checks the version, hostname and local users.
+#   5. Goes back to the previous bank when those checks fail.
+#
+# Batches: one device first, then a quarter of the group, then the rest. The run
+# stops after the first batch with a failed device. Change upgrade_batches to
+# suit your fleet.
+#
+# A reboot interrupts every console session on the device for a few minutes. Set
+# reboot=false to only install the version, and reboot in a later window with
+# the same command and reboot=true.
+#
+# The backup holds password hashes and shared secrets. Keep backup_dir private.
+#
+# Get the firmware file and its MD5 checksum from
+# https://www.lantronix.com/support/downloads/ and put the file on a web or FTP
+# server that the SLCs can reach.
+#
+# Run:
+#   ansible-playbook -i inventory.yml playbooks/slc/slc_firmware_upgrade.yml \
+#     -e "target_version=9.8.0.0R19 firmware_md5=<checksum>" \
+#     -e "firmware_url=http://files.example.com/slc9update-9.8.0.0R19.tgz"
+#
+# Add --check to see which devices would be upgraded.
+
+- name: Upgrade SLC9000 firmware in batches
+  hosts: slc_devices
+  gather_facts: false
+  serial: "{{ upgrade_batches | default([1, '25%', '100%']) }}"
+  max_fail_percentage: 0
+
+  vars:
+    # Version to install, as in the file name, for example 9.8.0.0R19.
+    target_version: ""
+    firmware_url: ""
+    firmware_md5: ""
+
+    # false installs the version and leaves the reboot for later.
+    reboot: true
+
+    # true installs the version again on a device that already runs it, for example
+    # to get the same version on both banks.
+    reinstall: false
+
+    backup_dir: "{{ inventory_dir | default(playbook_dir, true) }}/slc-backups"
+
+  tasks:
+
+    - name: Check the settings of this run
+      ansible.builtin.assert:
+        that:
+          - target_version is match('^\d+\.\d+\.\d+\.\d+R\d+$')
+          - firmware_url is match('^(https?|ftp)://')
+          - firmware_url is search('slc9update-' ~ (target_version | regex_escape) ~ '\.tgz$')
+          - firmware_md5 is match('^[0-9a-fA-F]{32}$')
+        fail_msg: >-
+          Set target_version (such as 9.8.0.0R19), firmware_url (ending in slc9update-<target_version>.tgz)
+          and firmware_md5 (32 characters).
+        quiet: true
+
+    - name: Read the installed versions
+      lantronix.oob.slc_firmware:
+        state: check
+      register: before
+
+    - name: Show the versions
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} runs {{ before.firmware.current_firmware_version }},
+          the other bank has {{ before.firmware.alternate_firmware_version | default('nothing', true) }}
+
+    - name: Leave a device alone that already runs the version
+      ansible.builtin.meta: end_host
+      when: before.firmware.current_firmware_version == target_version and not reinstall | bool
+
+    - name: Stop on a downgrade or while an update runs
+      ansible.builtin.assert:
+        that:
+          - before.firmware.update_status not in ['downloading', 'updating', 'rebooting']
+          - (target_version | replace('R', '.')) is version(before.firmware.current_firmware_version | replace('R', '.'), '>=')
+        fail_msg: >-
+          {{ inventory_hostname }} runs {{ before.firmware.current_firmware_version }} and its update status is
+          {{ before.firmware.update_status }}. Wait for a running update to finish. An older version can't be installed.
+        quiet: true
+
+    - name: Show what would happen
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} would go from {{ before.firmware.current_firmware_version }} to {{ target_version }}"
+      when: ansible_check_mode
+
+    - name: Stop here in check mode
+      ansible.builtin.meta: end_host
+      when: ansible_check_mode
+
+    - name: Read the hostname to compare after the reboot
+      lantronix.oob.slc_facts:
+      register: facts_before
+
+    - name: Read the local users to compare after the reboot
+      lantronix.oob.slc_users:
+        gather_local_users: true
+      register: users_before
+
+    - name: Keep what the new version must show too
+      ansible.builtin.set_fact:
+        upgrade_expected:
+          version: "{{ target_version }}"
+          hostname: "{{ facts_before.slc_facts.hostname }}"
+          users: "{{ users_before.local_users | map(attribute='username') | sort }}"
+
+    - name: Read the running configuration
+      lantronix.oob.slc_config:
+        action: get
+      register: running_config
+      no_log: true
+
+    - name: Create the backup directory
+      ansible.builtin.file:
+        path: "{{ backup_dir }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+
+    - name: Save the running configuration
+      ansible.builtin.copy:
+        content: "{{ running_config.commands | join('\n') }}\n"
+        dest: "{{ backup_dir }}/{{ inventory_hostname }}-{{ before.firmware.current_firmware_version }}.cfg"
+        mode: "0600"
+      no_log: true
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+
+    # The device refuses an update while the other bank is set for the next reboot.
+    - name: Keep the running bank as the next boot bank during the update
+      lantronix.oob.slc_firmware:
+        state: boot_bank
+        boot_bank: current
+
+    - name: Install the version on the other bank
+      lantronix.oob.slc_firmware:
+        state: update
+        url: "{{ firmware_url }}"
+        md5_key: "{{ firmware_md5 }}"
+        description: "Upgrade to {{ target_version }}"
+
+    - name: Give the update time to start
+      ansible.builtin.pause:
+        seconds: 20
+
+    - name: Wait until the update ends
+      lantronix.oob.slc_firmware:
+        state: check
+      register: installed
+      until: >-
+        installed is not failed and
+        installed.firmware.update_status not in ['downloading', 'updating']
+      retries: 80
+      delay: 15
+
+    - name: Stop when the version isn't on the other bank
+      ansible.builtin.assert:
+        that:
+          - installed.firmware.alternate_firmware_version == target_version
+          - installed.firmware.last_update_result == 'SUCCESS'
+        fail_msg: >-
+          The update of {{ inventory_hostname }} ended with status {{ installed.firmware.update_status }}:
+          {{ installed.firmware.update_message | join(' ') }} The device still runs
+          {{ installed.firmware.current_firmware_version }}.
+        quiet: true
+
+    - name: Leave the reboot for later
+      lantronix.oob.slc_firmware:
+        state: boot_bank
+        boot_bank: current
+      when: not reboot | bool
+
+    - name: Show what is left to do
+      ansible.builtin.debug:
+        msg: >-
+          {{ target_version }} is installed on the other bank of {{ inventory_hostname }}, and the device still
+          starts from the running bank. Run this playbook again with reboot=true.
+      when: not reboot | bool
+
+    - name: Start the new version
+      when: reboot | bool
+      block:
+
+        - name: Use the bank with the new version at the next reboot
+          lantronix.oob.slc_firmware:
+            state: boot_bank
+            boot_bank: alternate
+
+        - name: Reboot
+          lantronix.oob.slc_system:
+            reboot: true
+
+        - name: Give the device time to go down
+          ansible.builtin.pause:
+            seconds: 90
+
+        - name: Wait until the device answers
+          lantronix.oob.slc_firmware:
+            state: check
+          register: after
+          until: after is not failed
+          retries: 40
+          delay: 15
+
+        - name: Read the hostname again
+          lantronix.oob.slc_facts:
+          register: facts_after
+
+        - name: Read the local users again
+          lantronix.oob.slc_users:
+            gather_local_users: true
+          register: users_after
+
+        - name: Check the version and that the configuration came along
+          ansible.builtin.assert:
+            that:
+              - after.firmware.current_firmware_version == upgrade_expected.version
+              - facts_after.slc_facts.hostname == upgrade_expected.hostname
+              - users_after.local_users | map(attribute='username') | sort == upgrade_expected.users
+            fail_msg: >-
+              {{ inventory_hostname }} answers, but runs {{ after.firmware.current_firmware_version }} with hostname
+              {{ facts_after.slc_facts.hostname }} and local users
+              {{ users_after.local_users | map(attribute='username') | join(', ') }}.
+            quiet: true
+
+      rescue:
+
+        - name: See which version the device runs now
+          lantronix.oob.slc_firmware:
+            state: check
+          register: stuck
+          failed_when: false
+
+        - name: Report a device that doesn't answer
+          ansible.builtin.fail:
+            msg: >-
+              {{ inventory_hostname }} doesn't answer after the reboot. Connect to its serial console. To go back to
+              {{ before.firmware.current_firmware_version }}, run 'admin firmware bootbank
+              {{ before.firmware.active_bank | regex_replace('\D', '') }}' and 'admin reboot' there.
+          when: stuck.firmware is not defined
+
+        - name: Use the previous bank at the next reboot
+          lantronix.oob.slc_firmware:
+            state: boot_bank
+            boot_bank: "{{ before.firmware.active_bank | regex_replace('\\D', '') }}"
+
+        - name: Reboot into the previous version
+          lantronix.oob.slc_system:
+            reboot: true
+          when: stuck.firmware.active_bank != before.firmware.active_bank
+
+        - name: Give the device time to go down
+          ansible.builtin.pause:
+            seconds: 90
+          when: stuck.firmware.active_bank != before.firmware.active_bank
+
+        - name: Wait until the previous version answers
+          lantronix.oob.slc_firmware:
+            state: check
+          register: restored
+          until: restored is not failed
+          retries: 40
+          delay: 15
+
+        - name: Stop the run
+          ansible.builtin.fail:
+            msg: >-
+              The upgrade of {{ inventory_hostname }} failed its checks. The device runs
+              {{ restored.firmware.current_firmware_version }} again.
+
+    - name: Show the result
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} runs {{ after.firmware.current_firmware_version }}"
+      when: reboot | bool

@@ -1,119 +1,68 @@
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
-from unittest.mock import patch, MagicMock
+from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import ConnectionDropped
 from ansible_collections.lantronix.oob.plugins.modules import slc_system
+from ansible_collections.lantronix.oob.tests.unit.plugins.modules.slc_api import run, writes_of
 
-MOCK_IDENTITY = {"hostname": "slc9k-lab", "description": "Lab console server"}
-
-
-def run_module(params, check_mode=False, identity=None):
-    current_identity = identity if identity is not None else MOCK_IDENTITY
-    with patch("ansible_collections.lantronix.oob.plugins.modules.slc_system.AnsibleModule") as mock_mod:
-        with patch("ansible_collections.lantronix.oob.plugins.modules.slc_system.Connection") as mock_conn_cls:
-            with patch("ansible_collections.lantronix.oob.plugins.modules.slc_system.SLC9Client") as mock_cls:
-                instance = MagicMock()
-                instance.get_system_identity.return_value = current_identity
-                instance.set_system_identity.return_value = {}
-                instance.reboot.return_value = {}
-                mock_cls.return_value = instance
-
-                mock_conn = MagicMock()
-                mock_conn.get_token.return_value = "test-token"
-                _conn_opts = {"host": "192.0.2.1", "validate_certs": False}
-                mock_conn.get_option.side_effect = _conn_opts.get
-                mock_conn_cls.return_value = mock_conn
-
-                m = MagicMock()
-                m.params = params
-                m.check_mode = check_mode
-                m._socket_path = "/tmp/fake-socket"
-                mock_mod.return_value = m
-
-                slc_system.main()
-                return m, instance, mock_cls
+ID = {"hostname": "slc-1", "site_tag": "rack 4", "device_id": "x", "serial_number": "y",
+      "rack_row": "2", "rack_cluster": "3", "rack": "4"}
+GET, POST = "GET /system/identity", "POST /system/identity"
+OK = {"status": 200, "code": "SUCCESS"}
 
 
-def test_no_change_when_hostname_matches():
-    m, client, mock_cls = run_module({
-        "hostname": "slc9k-lab",
-        "description": None,
-        "reboot": False,
-        "state": "present",
-    })
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    client.set_system_identity.assert_not_called()
+def test_hostname_alone_keeps_every_other_field():
+    r = run(slc_system, {"hostname": "slc-2"}, {GET: ID, POST: OK})
+    assert r["changed"] is True
+    assert writes_of(r) == [("POST", "/system/identity", {
+        "hostname": "slc-2", "site_tag": "rack 4", "rack_row": "2", "rack_cluster": "3", "rack": "4"})]
 
 
-def test_changed_when_hostname_differs():
-    m, client, mock_cls = run_module({
-        "hostname": "slc9k-prod",
-        "description": None,
-        "reboot": False,
-        "state": "present",
-    })
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.set_system_identity.assert_called_once()
+def test_description_alone_keeps_the_hostname():
+    r = run(slc_system, {"description": "rack 5"}, {GET: ID, POST: OK})
+    sent = writes_of(r)[0][2]
+    assert sent["hostname"] == "slc-1" and sent["site_tag"] == "rack 5"
 
 
-def test_changed_when_description_differs():
-    m, client, mock_cls = run_module({
-        "hostname": None,
-        "description": "Production console server",
-        "reboot": False,
-        "state": "present",
-    })
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.set_system_identity.assert_called_once()
+def test_an_empty_description_clears_it():
+    assert writes_of(run(slc_system, {"description": ""}, {GET: ID, POST: OK}))[0][2]["site_tag"] == ""
 
 
-def test_reboot_always_changed():
-    m, client, mock_cls = run_module({
-        "hostname": None,
-        "description": None,
-        "reboot": True,
-        "state": "present",
-    })
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.reboot.assert_called_once()
+def test_no_change():
+    r = run(slc_system, {"hostname": "slc-1", "description": "rack 4"}, {GET: ID})
+    assert r["changed"] is False and not writes_of(r)
 
 
-def test_check_mode_blocks_identity_change():
-    m, client, mock_cls = run_module(
-        {
-            "hostname": "new-hostname",
-            "description": None,
-            "reboot": False,
-            "state": "present",
-        },
-        check_mode=True,
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.set_system_identity.assert_not_called()
+def test_values_the_slc_would_refuse():
+    assert "empty" in run(slc_system, {"hostname": ""}, {GET: ID})["msg"]
+    assert "25" in run(slc_system, {"description": "x" * 26}, {GET: ID}, check_mode=True)["msg"]
 
 
-def test_check_mode_blocks_reboot():
-    m, client, mock_cls = run_module(
-        {
-            "hostname": None,
-            "description": None,
-            "reboot": True,
-            "state": "present",
-        },
-        check_mode=True,
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.reboot.assert_not_called()
+def test_an_error_inside_an_http_200_answer_fails():
+    r = run(slc_system, {"hostname": "bad name"}, {GET: ID, POST: {"status": 400, "message": ["Invalid hostname"]}})
+    assert r["failed"] and r["msg"] == "Invalid hostname"
 
 
-def test_slc_system_passes_validate_certs_to_client():
-    m, _instance, mock_cls = run_module({"hostname": None, "description": None, "reboot": False})
-    call_kwargs = mock_cls.call_args[1]
-    assert "verify_ssl" in call_kwargs
-    assert call_kwargs["verify_ssl"] is False
+def test_a_dropped_connection_is_success_only_when_the_new_value_shows():
+    after = dict(ID, hostname="slc-2")
+    r = run(slc_system, {"hostname": "slc-2"}, {GET: [ID, ID, ID, after], POST: ConnectionDropped("gone")})
+    assert r["changed"] is True and not r["failed"]
+    r = run(slc_system, {"hostname": "slc-2"}, {GET: ID, POST: ConnectionDropped("gone")})
+    assert r["failed"] and "doesn't show the new values" in r["msg"]
+
+
+def test_reboot():
+    r = run(slc_system, {"reboot": True}, {GET: ID, "POST /system/reboot": OK})
+    assert r["changed"] is True and r["rebooted"] is True
+    r = run(slc_system, {"reboot": True}, {GET: ID, "POST /system/reboot": ConnectionDropped("gone")})
+    assert r["rebooted"] is True
+
+
+def test_a_refused_reboot_fails():
+    r = run(slc_system, {"reboot": True}, {GET: ID, "POST /system/reboot": {"status": 400, "message": ["No rights"]}})
+    assert r["failed"] and r["msg"] == "No rights"
+
+
+def test_check_mode():
+    r = run(slc_system, {"hostname": "slc-2", "reboot": True}, {GET: ID}, check_mode=True)
+    assert r["changed"] is True and r["rebooted"] is False and not writes_of(r)

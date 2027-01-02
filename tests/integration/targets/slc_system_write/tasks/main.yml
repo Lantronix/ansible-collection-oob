@@ -6,7 +6,7 @@
 
 - name: slc_system | setup | record baseline description
   ansible.builtin.set_fact:
-    baseline_description: "{{ baseline_system.slc_facts.description | default('') }}"
+    baseline_description: "{{ baseline_system.slc_facts.site_tag | default('') }}"
 
 - name: slc_system | check_mode | set description
   lantronix.oob.slc_system:
@@ -46,12 +46,23 @@
     that:
       - result_idempotent.changed == false
     success_msg: "slc_system | idempotency | correct: changed=false"
-    fail_msg: "slc_system | idempotency | SKIP: site_tag does not persist via REST API in this firmware (known firmware limitation, not a module bug)"
-  ignore_errors: true
+    fail_msg: "slc_system | idempotency | FAIL: the description was not kept"
+
+- name: slc_system | identity | read it back
+  lantronix.oob.slc_facts:
+  register: after_create
+  delegate_to: slc9000-write
+
+- name: slc_system | identity | a description change keeps the hostname and rack
+  ansible.builtin.assert:
+    that:
+      - after_create.slc_facts.site_tag == "integration-test-ci"
+      - after_create.slc_facts.hostname == baseline_system.slc_facts.hostname
+      - after_create.slc_facts.rack == baseline_system.slc_facts.rack
 
 - name: slc_system | modify | change description
   lantronix.oob.slc_system:
-    description: "integration-test-ci-modified"
+    description: "integration-test-ci-2"
   register: result_modify
   delegate_to: slc9000-write
 
@@ -74,11 +85,8 @@
       - result_delete.changed == true
     success_msg: "slc_system | delete | correct: changed=true on revert"
     fail_msg: "slc_system | delete | FAIL"
-  when: baseline_description != ""
 
 # UNTESTED STATES:
 # - hostname change: POST /system/identity causes TCP drop and subsystem restart.
 #   Deferred to manual lab test; would break subsequent integration test tasks.
-# - description persistence: site_tag may not persist after REST API write in firmware 9.7.0.0R9.
-#   If idempotency step fails, it indicates a firmware limitation, not a module bug.
 # - invalid hostname: characters outside [a-zA-Z0-9-] rejected by device. Not tested.

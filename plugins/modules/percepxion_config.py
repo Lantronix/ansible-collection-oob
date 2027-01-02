@@ -11,21 +11,26 @@ version_added: "1.0.0"
 author:
   - Lantronix Product Team (@lantronix)
 description:
-  - Creates, updates, or deletes configuration content objects (config files,
-    scripts, certificates) stored in Percepxion.
-  - Searches for existing content by name before acting; skips creation if
-    content with the same name already exists.
+  - Uploads, replaces, or deletes configuration files and templates in the Percepxion
+    content library.
+  - Content is matched by name and type. A file this module uploaded is replaced when
+    O(data) differs. Content that was uploaded another way is left as it is.
+  - A replaced file gets a new content ID.
 options:
   name:
     description: Content object name.
     type: str
     required: true
   content_type:
-    description: Type of content. Required when C(state=present).
+    description:
+      - Type of content. C(state=present) uses C(config) when it is not set, and can't upload a C(certificate).
+      - With C(state=absent), set it when the library has content of several types with this name.
     type: str
-    choices: [config, script, certificate]
+    choices: [config, template, certificate, other]
   data:
-    description: Content body as a string. Required when C(state=present).
+    description:
+      - Content body as a string. Required when C(state=present).
+      - Not shown in the task output, because a configuration can hold passwords.
     type: str
   state:
     description: Whether the content object should exist.
@@ -34,8 +39,8 @@ options:
     choices: [present, absent]
   project_tag:
     description:
-      - Percepxion project tag to scope all operations.
-      - Overrides the C(percepxion_project_tag) inventory variable when set.
+      - Not used. Percepxion takes the project from the account you sign in with.
+      - Accepted so that playbooks that set it keep working.
     type: str
   tenant_id:
     description:
@@ -92,7 +97,8 @@ def _make_client(connection, module):
         csrf_token=connection.get_csrf_token(),
         project_tag=module.params.get("project_tag") or connection.get_project_tag(),
         tenant_id=module.params.get("tenant_id") or connection.get_tenant_id(),
-        verify_ssl=connection.get_option("validate_certs"),
+        verify_ssl=connection.get_verify(),
+        renew=connection.renew_token,
     )
 
 
@@ -102,73 +108,62 @@ def main():
             project_tag=dict(type="str"),
             tenant_id=dict(type="str"),
             name=dict(type="str", required=True),
-            content_type=dict(type="str", choices=["config", "script", "certificate"]),
-            data=dict(type="str"),
+            content_type=dict(type="str", choices=["config", "template", "certificate", "other"]),
+            data=dict(type="str", no_log=True),
             state=dict(type="str", default="present", choices=["present", "absent"]),
         ),
+        required_if=[("state", "present", ["data"])],
         supports_check_mode=True,
     )
+
+    name = module.params["name"]
+    state = module.params["state"]
+    content_type = module.params["content_type"]
+    data = module.params["data"]
+    if state == "present":
+        content_type = content_type or "config"
+        if content_type == "certificate":
+            module.fail_json(msg="This module can't upload a certificate. Upload it in the Percepxion web interface.")
+        if not data:
+            module.fail_json(msg="data can't be empty when state is present")
 
     connection = Connection(module._socket_path)
     client = _make_client(connection, module)
 
-    name = module.params["name"]
-    state = module.params["state"]
-
     try:
-        search = client.search_content()
+        existing = [c for c in client.search_all_content(content_type) if c.get("name") == name
+                    and c.get("type") != "firmware"]
+        if len(existing) > 1:
+            module.fail_json(msg="The content library has {0} files named '{1}' ({2}). {3}".format(
+                len(existing), name, ", ".join(sorted(str(c.get("type")) for c in existing)),
+                "Delete the extra ones in Percepxion first." if content_type else "Set content_type."))
+        current = existing[0] if existing else None
+        result = dict(changed=False, name=name)
+
+        if state == "absent":
+            result["changed"] = current is not None
+            if current and not module.check_mode:
+                client.delete_content(current["id"])
+        else:
+            wanted = _content_hash(data)
+            stored = (current or {}).get("description") or ""
+            if current and not stored.startswith(_HASH_PREFIX):
+                module.warn("'{0}' was not uploaded by this module, so it can't be compared with data and was left "
+                            "as it is.".format(name))
+            elif stored != wanted:
+                result["changed"] = True
+                if not module.check_mode:
+                    if current:
+                        client.delete_content(current["id"])
+                    try:
+                        result["content_id"] = client.create_content(
+                            name, content_type, data, description=wanted).get("id")
+                    except AnsibleLantronixError as exc:
+                        module.fail_json(changed=current is not None, msg="{0}{1}".format(
+                            "The old version was deleted, and the upload of the new one failed: " if current else "", exc))
     except AnsibleLantronixError as exc:
         module.fail_json(msg=str(exc))
 
-    # API returns {"total": N, "result": [{id, name, type, ...}]}
-    existing = {c["name"]: c for c in search.get("result", [])}
-    changed = False
-    content_id = None
-
-    desired_type = module.params.get("content_type", "config")
-    desired_data = module.params.get("data", "")
-
-    desired_hash = _content_hash(desired_data)
-
-    if state == "present" and name not in existing:
-        changed = True
-        if not module.check_mode:
-            try:
-                r = client.create_content(name, desired_type, desired_data, description=desired_hash)
-                content_id = r.get("id")
-            except AnsibleLantronixError as exc:
-                module.fail_json(msg=str(exc))
-
-    elif state == "present" and name in existing:
-        existing_item = existing[name]
-        type_differs = existing_item.get("type") != desired_type
-        existing_hash = existing_item.get("description", "")
-        if existing_hash.startswith(_HASH_PREFIX):
-            data_differs = existing_hash != desired_hash
-        else:
-            # Item not created by this module; skip data comparison to avoid false positives
-            data_differs = False
-        if type_differs or data_differs:
-            changed = True
-            if not module.check_mode:
-                try:
-                    client.delete_content(existing_item["id"])
-                    r = client.create_content(name, desired_type, desired_data, description=desired_hash)
-                    content_id = r.get("id")
-                except AnsibleLantronixError as exc:
-                    module.fail_json(msg=str(exc))
-
-    elif state == "absent" and name in existing:
-        changed = True
-        if not module.check_mode:
-            try:
-                client.delete_content(existing[name]["id"])
-            except AnsibleLantronixError as exc:
-                module.fail_json(msg=str(exc))
-
-    result = dict(changed=changed, name=name)
-    if content_id:
-        result["content_id"] = content_id
     module.exit_json(**result)
 
 

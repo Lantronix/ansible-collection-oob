@@ -2,20 +2,19 @@
 # percepxion_smart_groups, Create and manage device smart groups on Percepxion
 #
 # What this does:
-#   Creates or deletes Percepxion smart groups. A smart group is a dynamic
-#   device set defined by a filter expression or a static list of device IDs.
-#   Checks for an existing group by name before acting (idempotent on create).
+#   Creates or deletes Percepxion smart groups. A smart group is a search that
+#   Percepxion repeats, or a static list of device IDs. A group with the same
+#   name and another search is replaced, and the new group has a new ID.
 #
 # Smart groups are used as targets for fleet operations:
 #   - percepxion_firmware (fleet firmware updates)
-#   - percepxion_jobs (scheduled job groups)
 #   - oob_firmware_audit role
 #
 # query_string examples:
 #   "device_name:SLC*", all devices whose name starts with SLC
-#   "firmware_version:9.7.0*", all devices on a specific firmware family
-#   "project:my-project", all devices in a named project
-#   (Consult Percepxion documentation for the full filter syntax)
+#   "firmware_ver:9.8.0.0*", all devices on a specific firmware family
+#   "device_name:SLC* firmware_ver:9.8.0.0R19", both must match. AND and OR are
+#   not operators.
 #
 # Run (create by group_query):
 #   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_smart_groups.yml \
@@ -76,7 +75,7 @@
 
     - name: Show create result
       ansible.builtin.debug:
-        msg: "{{ vars['create_query_result' if device_ids | length == 0 else 'create_ids_result'] | default({}) }}"
+        msg: "{{ create_query_result if device_ids | length == 0 else create_ids_result }}"
       when: operation == "create"
 
     - name: Delete smart group "{{ group_name }}"

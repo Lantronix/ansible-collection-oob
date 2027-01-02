@@ -65,13 +65,16 @@ options:
     description:
       - Notification actions to attach to the rule on creation. Each item takes
         C(action_type) (C(email) or C(sms)), C(action) (the email address or
-        phone number), C(enable), and C(reminder_interval).
-      - Actions are created when the rule is created. Reconciling actions on an
-        already-existing rule is not handled by this module.
+        phone number), C(enable), and C(reminder_interval) (minutes, from 1 to 10000, 10 when
+        you leave it out).
+      - Actions are added to a new rule, and to an existing rule that has none. The task warns
+        when they differ from the ones of an existing rule, and doesn't change them.
     type: list
     elements: dict
   project_tag:
-    description: Percepxion project tag to scope the operation.
+    description:
+      - Not used. Percepxion takes the project from the account you sign in with.
+      - Accepted so that playbooks that set it keep working.
     type: str
   tenant_id:
     description: Tenant ID for Project Admin authentication.
@@ -95,7 +98,7 @@ EXAMPLES = r"""
       - action_type: email
         action: netops@example.com
         enable: true
-        reminder_interval: 0
+        reminder_interval: 60
     state: present
 
 - name: Disable a rule without deleting it
@@ -145,16 +148,43 @@ def _make_client(connection, module):
         csrf_token=connection.get_csrf_token(),
         project_tag=module.params.get("project_tag") or connection.get_project_tag(),
         tenant_id=module.params.get("tenant_id") or connection.get_tenant_id(),
-        verify_ssl=connection.get_option("validate_certs"),
+        verify_ssl=connection.get_verify(),
+        renew=connection.renew_token,
     )
 
 
 def _find_rule(client, name):
-    resp = client.search_event_rules(limit=1000)
-    for rule in resp.get("rules", []):
+    for rule in client.search_all_event_rules():
         if rule.get("name") == name:
             return rule
     return None
+
+
+def _plain(items, keys):
+    """The given keys of each item as text, so that values from a playbook and from the API compare."""
+    return [tuple("" if item.get(key) in (None, "null") else str(item.get(key)).lower() for key in keys) for item in items or []]
+
+
+def _check_existing(module, client, rule):
+    """Whether the rule still needs the actions, because it has none.
+
+    Conditions and other actions are set when a rule is created. Warn when the playbook asks for others.
+    """
+    name = module.params["name"]
+    keys = ("attr_path", "operator", "new_val", "old_val", "next_logical")
+    wanted = module.params.get("conditions")
+    differs = []
+    if wanted and _plain(wanted, keys) != _plain(rule.get("conditions"), keys):
+        differs.append("conditions")
+    actions, found = module.params.get("actions"), None
+    if actions:
+        found = client.get_rule_actions(name)
+        if found and sorted(_plain(actions, ("action_type", "action"))) != sorted(_plain(found, ("action_type", "action"))):
+            differs.append("actions")
+    if differs:
+        module.warn("The {0} of event rule '{1}' differ from the ones in Percepxion and were not changed. To change "
+                    "them, delete the rule with state=absent and create it again.".format(" and ".join(differs), name))
+    return bool(actions) and not found
 
 
 def main():
@@ -176,6 +206,16 @@ def main():
         mutually_exclusive=[["device_id", "smart_group_id", "device_search"]],
     )
 
+    # Percepxion checks the actions after it created the rule, which would then notify nobody.
+    for action in module.params["actions"] or []:
+        action.setdefault("reminder_interval", 10)
+        try:
+            action["reminder_interval"] = int(action["reminder_interval"])
+        except (TypeError, ValueError):
+            action["reminder_interval"] = 0
+        if not 1 <= action["reminder_interval"] <= 10000:
+            module.fail_json(msg="reminder_interval of an action takes a number of minutes from 1 to 10000")
+
     connection = Connection(module._socket_path)
     client = _make_client(connection, module)
 
@@ -184,8 +224,7 @@ def main():
 
     try:
         if state == "query":
-            resp = client.search_event_rules(limit=1000)
-            module.exit_json(changed=False, name=name, rules=resp.get("rules", []))
+            module.exit_json(changed=False, name=name, rules=client.search_all_event_rules())
 
         existing = _find_rule(client, name)
         changed = False
@@ -202,6 +241,9 @@ def main():
         if not existing:
             if not module.params.get("conditions"):
                 module.fail_json(msg="conditions is required when creating a new event rule")
+            if not any(module.params.get(key) for key in ("device_id", "smart_group_id", "device_search")):
+                module.fail_json(msg="Set device_id, smart_group_id or device_search when creating a new event rule, "
+                                     "so that it watches something")
             changed = True
             if not module.check_mode:
                 client.create_event_rule(
@@ -218,7 +260,10 @@ def main():
                 if module.params.get("actions"):
                     client.create_rule_action(rule_name=name, details=module.params["actions"])
         else:
-            # Rule exists: reconcile enabled state (conditions are create-time only).
+            if _check_existing(module, client, existing):
+                changed = True
+                if not module.check_mode:
+                    client.create_rule_action(rule_name=name, details=module.params["actions"])
             if bool(existing.get("enable")) != bool(module.params["enable"]):
                 changed = True
                 if not module.check_mode:

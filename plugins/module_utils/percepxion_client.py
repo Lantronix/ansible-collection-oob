@@ -1,7 +1,7 @@
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
-import io
+import itertools
 import json as _json
 
 try:
@@ -11,29 +11,49 @@ except ImportError:
     HAS_REQUESTS = False
     requests = None
 
-from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError, raise_for_http_error
+from ansible_collections.lantronix.oob.plugins.module_utils.common import (
+    AnsibleLantronixError,
+    api_error_message,
+    raise_for_http_error,
+)
+
+
+DEFAULT_TIMEOUT = 60
+PAGE = 500
+
+
+def cli_command_problem(command):
+    """Why Percepxion can't send this CLI command to a device, or None."""
+    if "'" in command or any(ord(char) < 32 for char in command):
+        return "a CLI command can't contain a single quote, a line break or a control character: {0!r}".format(command)
+    return None
 
 
 class PercepxionClient:
-    """REST client for Percepxion API (6.12, OpenAPI 3.0.1).
+    """REST client for the Percepxion API.
 
     Auth uses two tokens returned from POST /v2/user/login:
       - token       -> x-mystq-token header (all requests)
       - csrf_token  -> x-csrf-token header (all requests; server ignores on GETs)
 
-    project_tag and tenant_id scope device operations to a project.
-    Pass tenant_id only when authenticating as a Project Admin.
+    tenant_id names the organization when the account is a Project Admin.
+    Percepxion takes the project from the account. project_tag only narrows
+    device searches that use scoped_search.
     """
 
     def __init__(self, host, token, csrf_token, project_tag=None, tenant_id=None, verify_ssl=True,
-                 timeout=None):
+                 timeout=None, renew=None):
+        """renew: a function that signs in again and returns the new token and CSRF token."""
         self.host = host
+        self.renew = renew
         self.project_tag = project_tag
         self.tenant_id = tenant_id
-        self.timeout = timeout
+        self.timeout = timeout or DEFAULT_TIMEOUT
         self.session = requests.Session()
         self.session.headers.update({
             "Content-Type": "application/json",
+            # Must equal USER_AGENT of the httpapi plugin, which signs in.
+            "User-Agent": "lantronix.oob",
             "x-mystq-token": token,
             "x-csrf-token": csrf_token,
         })
@@ -43,94 +63,140 @@ class PercepxionClient:
         return "https://{0}/api{1}".format(self.host, path)
 
     def _scope(self, extra=None):
-        """Build a base payload with optional project/tenant scoping."""
+        """A request body with the organization, when there is one."""
         payload = {}
-        if self.project_tag:
-            payload["project_tag"] = self.project_tag
         if self.tenant_id:
             payload["tenant_id"] = self.tenant_id
         if extra:
             payload.update(extra)
         return payload
 
-    def _get(self, path):
+    def _send(self, method, path, kwargs):
+        return self.session.request(method, self._url(path), timeout=self.timeout, allow_redirects=False, **kwargs)
+
+    def _request(self, method, path, **kwargs):
+        """Send one request. A redirect is an error, so the tokens never go to another host."""
         try:
-            kwargs = {"timeout": self.timeout} if self.timeout else {}
-            resp = self.session.get(self._url(path), **kwargs)
+            resp = self._send(method, path, kwargs)
+            if resp.status_code == 401 and self.renew:
+                # Percepxion ended the session, for example because the account signed in elsewhere.
+                token, csrf_token = self.renew()
+                self.session.headers.update({"x-mystq-token": token, "x-csrf-token": csrf_token})
+                resp = self._send(method, path, kwargs)
             resp.raise_for_status()
-            return resp.json()
         except requests.HTTPError as exc:
+            if not self.tenant_id and "invalid access to tenant" in api_error_message(exc).lower():
+                raise AnsibleLantronixError(
+                    "Percepxion needs an organization for this. Set percepxion_tenant_id or the tenant_id option to its ID.")
             raise_for_http_error(exc)
         except requests.RequestException as exc:
             raise AnsibleLantronixError("request to {0} failed: {1}".format(path, exc))
+        if 300 <= resp.status_code < 400:
+            raise AnsibleLantronixError("request to {0} was redirected. Check the Percepxion host name.".format(path))
+        return resp
+
+    def _json(self, method, path, **kwargs):
+        resp = self._request(method, path, **kwargs)
+        if not resp.content:
+            return {}
+        try:
+            return resp.json()
+        except ValueError:
+            raise AnsibleLantronixError("request to {0} returned something other than JSON".format(path))
 
     def _post(self, path, data=None):
-        try:
-            kwargs = {"json": data} if data is not None else {}
-            if self.timeout:
-                kwargs["timeout"] = self.timeout
-            resp = self.session.post(self._url(path), **kwargs)
-            resp.raise_for_status()
-            return resp.json() if resp.content else {}
-        except requests.HTTPError as exc:
-            raise_for_http_error(exc)
-        except requests.RequestException as exc:
-            raise AnsibleLantronixError("request to {0} failed: {1}".format(path, exc))
+        return self._json("POST", path, json=data)
 
     def _put(self, path, data=None):
-        try:
-            kwargs = {"json": data} if data is not None else {}
-            if self.timeout:
-                kwargs["timeout"] = self.timeout
-            resp = self.session.put(self._url(path), **kwargs)
-            resp.raise_for_status()
-            return resp.json() if resp.content else {}
-        except requests.HTTPError as exc:
-            raise_for_http_error(exc)
-        except requests.RequestException as exc:
-            raise AnsibleLantronixError("request to {0} failed: {1}".format(path, exc))
+        return self._json("PUT", path, json=data)
 
     def _delete(self, path, data=None):
-        try:
-            kwargs = {"json": data} if data is not None else {}
-            if self.timeout:
-                kwargs["timeout"] = self.timeout
-            resp = self.session.delete(self._url(path), **kwargs)
-            resp.raise_for_status()
-            return resp.json() if resp.content else {}
-        except requests.HTTPError as exc:
-            raise_for_http_error(exc)
-        except requests.RequestException as exc:
-            raise AnsibleLantronixError("request to {0} failed: {1}".format(path, exc))
+        return self._json("DELETE", path, json=data)
+
+    def _search_all(self, search, key):
+        """Every result of a search method, page by page."""
+        found = []
+        while True:
+            page = search(PAGE, len(found)).get(key) or []
+            found.extend(page)
+            if len(page) < PAGE:
+                return found
 
     # --- Devices ---
 
     def search_devices(self, search_string=None, limit=100, offset=0):
-        payload = self._scope()
-        if search_string:
-            payload["search_string"] = search_string
-        payload["limit"] = limit
-        payload["offset"] = offset
-        return self._post("/v3/device/search", payload)
+        return self._post("/v3/device/search", self._scope(
+            {"search_string": search_string or "", "limit": limit, "offset": offset}))
 
-    def get_device(self, device_id):
+    def scoped_search(self, search_string=None):
+        """search_string narrowed to project_tag. Terms with a space between them must all match."""
+        tag = "project_tag:{0}".format(self.project_tag) if self.project_tag else ""
+        return " ".join(part for part in (tag, search_string) if part)
+
+    def search_all_devices(self, search_string):
+        return self._search_all(
+            lambda limit, offset: self.search_devices(search_string, limit=limit, offset=offset), "search_results")
+
+    def get_device(self, device_id, in_tenant=True):
+        """The device, or {}. With in_tenant=False, also one that is in the project but not in the organization."""
         # API expects device_id as an array; returns {"total": N, "result": [...]}
-        resp = self._post("/v3/device/get", self._scope({"device_id": [device_id]}))
+        payload = {"device_id": [device_id]}
+        try:
+            resp = self._post("/v3/device/get", self._scope(payload) if in_tenant else payload)
+        except AnsibleLantronixError as exc:
+            if "invalid device" in str(exc).lower():
+                return {}
+            raise
         results = resp.get("result", [])
         return results[0] if results else {}
 
-    def update_device(self, device_id, updates):
-        return self._post("/v3/device/update", self._scope(dict(device_id=device_id, **updates)))
+    def get_devices(self, device_ids):
+        """The devices with these IDs. Percepxion refuses the request when it doesn't know one of them."""
+        return self._post("/v3/device/get", self._scope({"device_id": list(device_ids)})).get("result") or []
 
-    def assign_device(self, device_id, project_tag=None):
-        return self._post("/v3/device/assign", self._scope({
-            "device_id": device_id,
-            "project_tag": project_tag or self.project_tag,
-        }))
+    def import_device(self, device_id, serial_num, device_name, device_description=None):
+        """POST /v3/device/assign, the call behind the Import Device screen.
+
+        Without tenant_id the device joins the account's project, or its
+        organization when the account belongs to one. With tenant_id it joins
+        that organization, which Percepxion refuses until the device is in the project.
+        """
+        payload = {"device_id": device_id, "serial_num": serial_num, "device_name": device_name}
+        if device_description:
+            payload["device_description"] = device_description
+        try:
+            return self._post("/v3/device/assign", self._scope(payload))
+        except AnsibleLantronixError as exc:
+            if not self.tenant_id or "not assigned to project" not in str(exc).lower():
+                raise
+        self._post("/v3/device/assign", payload)
+        try:
+            return self._post("/v3/device/assign", self._scope(payload))
+        except AnsibleLantronixError as exc:
+            raise AnsibleLantronixError("the device is now in the project, but not in the organization: {0}".format(exc))
 
     def unassign_device(self, device_id):
         # API expects device_id as an array
         return self._post("/v3/device/unassign", self._scope({"device_id": [device_id]}))
+
+    # --- Ports ---
+
+    def search_all_ports(self, search_string="*"):
+        """POST /v3/port/search, page by page. Percepxion 6.13 and later."""
+        found = []
+        query = {"search_string": search_string, "limit": PAGE, "sort": "name", "order": "asc", "parent_dev_names": True}
+        while True:
+            resp = self._post("/v3/port/search", self._scope(query))
+            if not isinstance(resp.get("result"), list):
+                raise AnsibleLantronixError("the port search returned no list of ports")
+            found.extend(resp["result"])
+            if len(resp["result"]) < PAGE:
+                return found
+            if resp.get("sort_last"):
+                # An offset only reaches the first 10,000 ports.
+                query.update(search_after=resp["sort_last"], pagination="next")
+            else:
+                query["offset"] = len(found)
 
     # --- Smart Groups ---
 
@@ -139,14 +205,18 @@ class PercepxionClient:
         if query_string:
             payload["query_string"] = query_string
         elif device_ids:
-            payload["device_ids"] = device_ids
+            payload["device_id"] = device_ids
         return self._post("/v3/device/smartgroup/create", payload)
 
-    def search_smart_groups(self, search_string=None, limit=100):
-        payload = self._scope({"limit": limit})
-        if search_string:
-            payload["search_string"] = search_string
-        return self._post("/v3/device/smartgroup/search", payload)
+    def search_all_smart_groups(self):
+        # An empty search matches every group; "*" matches none.
+        return self._search_all(
+            lambda limit, offset: self._post("/v3/device/smartgroup/search", self._scope(
+                {"search_string": "", "limit": limit, "offset": offset})), "search_result")
+
+    def get_smart_group(self, group_id):
+        """The smart group with this ID, or None. The API can only search groups by name."""
+        return next((g for g in self.search_all_smart_groups() if g.get("id") == group_id), None)
 
     def delete_smart_group(self, group_id):
         return self._post("/v3/device/smartgroup/delete", self._scope({"id": [group_id]}))
@@ -154,11 +224,7 @@ class PercepxionClient:
     # --- Content (config files) ---
 
     def create_content(self, name, content_type, data, version="1.0", description=""):
-        """Upload a content file using multipart/form-data (required by the API).
-
-        The session Content-Type header is excluded so requests can set the
-        multipart boundary correctly.
-        """
+        """Upload a content file as multipart/form-data (required by the API)."""
         metadata = _json.dumps(self._scope({
             "name": name,
             "type": content_type,
@@ -167,31 +233,28 @@ class PercepxionClient:
             "description": description,
         }))
         files = {
-            "file": (name + ".cfg", io.BytesIO(data.encode("utf-8")), "text/plain"),
+            "file": (name + ".cfg", data.encode("utf-8"), "text/plain"),
             "data": (None, metadata, "application/json"),
         }
-        headers = {k: v for k, v in self.session.headers.items()
-                   if k.lower() != "content-type"}
-        try:
-            resp = requests.post(
-                self._url("/v3/content/create"),
-                files=files,
-                headers=headers,
-                verify=self.session.verify,
-            )
-            resp.raise_for_status()
-            return resp.json() if resp.content else {}
-        except requests.HTTPError as exc:
-            raise_for_http_error(exc)
+        if self.tenant_id:
+            files["tenant_id"] = (None, self.tenant_id)
+        # None removes the session's JSON Content-Type, so requests sets the multipart boundary.
+        return self._json("POST", "/v3/content/create", files=files, headers={"Content-Type": None})
 
-    def search_content(self, content_type=None, limit=100):
-        payload = self._scope({"limit": limit})
+    def search_all_content(self, content_type=None):
+        query = {"search_string": ""}
         if content_type:
-            payload["type"] = content_type
-        return self._post("/v3/content/search", payload)
+            query["type"] = content_type
+        return self._search_all(
+            lambda limit, offset: self._post("/v3/content/search", self._scope(
+                dict(query, limit=limit, offset=offset))), "result")
 
-    def update_content(self, content_id, updates):
-        return self._post("/v3/content/update", self._scope(dict(content_id=content_id, **updates)))
+    def update_content(self, content, **updates):
+        """PUT /v3/content/update for an item from a content search, with the fields to change."""
+        payload = {key: content[key] for key in ("id", "name", "description", "version", "type", "opcode")
+                   if content.get(key) is not None}
+        payload.update(updates)
+        return self._put("/v3/content/update", self._scope(payload))
 
     def delete_content(self, content_id):
         return self._post("/v3/content/delete", self._scope({"id": [content_id]}))
@@ -199,75 +262,61 @@ class PercepxionClient:
     # --- Jobs ---
 
     def create_job_group(self, payload):
-        return self._post("/v1/job/jobgroup/create", self._scope(payload))
+        """POST /v1/job/jobgroup/create. Returns the job group ID."""
+        resp = self._post("/v1/job/jobgroup/create", self._scope(payload))
+        jobs = resp.get("job") or []
+        job_group_id = (jobs[0].get("job_group_id") if jobs else None) or resp.get("id") or resp.get("job_group_id")
+        if not job_group_id:
+            raise AnsibleLantronixError("the job was not created: {0}".format(resp))
+        return job_group_id
 
-    def search_job_groups(self, search_string=None, limit=100):
-        payload = self._scope({"limit": limit})
-        if search_string:
-            payload["search_string"] = search_string
-        return self._post("/v1/job/jobgroup/search", payload)
+    def search_job_groups(self, name):
+        """Job groups with exactly this name, newest first."""
+        found = self._search_all(
+            lambda limit, offset: self._post("/v1/job/jobgroup/search", self._scope(
+                {"search_string": name, "limit": limit, "offset": offset})), "jobgroup")
+        return sorted((g for g in found if g.get("name") == name),
+                      key=lambda g: g.get("created_at") or "", reverse=True)
 
-    def delete_job_group(self, job_group_id):
-        return self._post("/v1/job/jobgroup/delete", self._scope({"job_group_id": job_group_id}))
+    def delete_job_groups(self, job_group_ids):
+        return self._post("/v1/job/jobgroup/delete", self._scope({"job_group_id": job_group_ids}))
 
     def enable_job_groups(self, job_group_ids, enabled=True):
         return self._put("/v1/job/jobgroup/enable", self._scope({
-            "job_group_ids": job_group_ids,
-            "enabled": enabled,
+            "job_group_id": job_group_ids,
+            "enable": bool(enabled),
         }))
 
-    def search_job_logs(self, job_group_id=None, limit=100):
-        payload = self._scope({"limit": limit})
-        if job_group_id:
-            payload["job_group_id"] = job_group_id
-        return self._post("/v1/job/log/search", payload)
+    def create_cli_job(self, device_ids, command, name, description="", enable=True):
+        """Send one CLI command to every device in device_ids. Returns the job group ID.
 
-    def notify_job(self, payload):
-        return self._post("/v1/job/notify", self._scope(payload))
-
-    # --- CLI command jobs (shapes verified live 2026-11-10) ---
-
-    def create_cli_job(self, device_ids, command, name, description=""):
-        """POST /v1/job/jobgroup/create with type command / subtype cli.
-
-        Sends one CLI command to every device in device_ids. Returns the job
-        group id. Status arrives asynchronously; read results with
-        search_cli_results once each device has reported.
+        Status arrives asynchronously; read results with search_cli_results
+        once each device has reported.
         """
-        payload = {
+        problem = cli_command_problem(command)
+        if problem:
+            raise AnsibleLantronixError(problem)
+        return self.create_job_group({
             "name": name,
             "description": description,
-            "enable": True,
+            "enable": bool(enable),
             "type": "command",
             "subtype": "cli",
             "op_code": "execute",
             "operation": command,
             "device_id": list(device_ids),
-        }
-        if self.tenant_id:
-            payload["tenant_id"] = self.tenant_id
-        resp = self._post("/v1/job/jobgroup/create", payload)
-        jobs = resp.get("job") or []
-        job_group_id = (jobs[0].get("job_group_id") if jobs else None) or resp.get("id") or resp.get("job_group_id")
-        if not job_group_id:
-            raise AnsibleLantronixError("CLI job was not created: {0}".format(resp))
-        return job_group_id
+        })
 
-    def get_job_group(self, job_group_id):
-        """POST /v1/job/jobgroup/get. Returns the job group record (status, devices)."""
-        payload = {"job_group_id": job_group_id}
-        if self.tenant_id:
-            payload["tenant_id"] = self.tenant_id
-        return self._post("/v1/job/jobgroup/get", payload)
+    def search_jobs(self, job_group_id):
+        """POST /v1/job/job/search. The job of each device in the group."""
+        return self._search_all(
+            lambda limit, offset: self._post("/v1/job/job/search", self._scope(
+                {"job_group_id": job_group_id, "limit": limit, "offset": offset})), "job")
 
     def search_job_states(self, job_group_id):
-        """POST /v1/job/job/search. Returns {device_id: state} for each job in the group."""
-        payload = {"job_group_id": job_group_id, "offset": 0, "limit": 1000}
-        if self.tenant_id:
-            payload["tenant_id"] = self.tenant_id
-        resp = self._post("/v1/job/job/search", payload)
-        return dict((job.get("device_id"), job.get("state") or job.get("status") or "")
-                    for job in resp.get("job") or [] if job.get("device_id"))
+        """{device_id: state} for each job in the group."""
+        return dict((job["device_id"], job.get("state") or job.get("status") or "")
+                    for job in self.search_jobs(job_group_id) if job.get("device_id"))
 
     def search_cli_results(self, job_group_id, device_ids):
         """POST /v1/telemetry/result/search with type clicmd.
@@ -275,16 +324,13 @@ class PercepxionClient:
         Returns {device_id: {"error": str, "results": str}} for every device
         that has reported a result for the job group.
         """
-        payload = {
+        resp = self._post("/v1/telemetry/result/search", self._scope({
             "type": "clicmd",
             "job_group_id": [job_group_id],
             "device_id": list(device_ids),
             "offset": 0,
             "limit": max(len(device_ids), 1),
-        }
-        if self.tenant_id:
-            payload["tenant_id"] = self.tenant_id
-        resp = self._post("/v1/telemetry/result/search", payload)
+        }))
         found = {}
         for measurement in resp.get("measurements") or []:
             columns = measurement.get("columns") or []
@@ -301,26 +347,33 @@ class PercepxionClient:
 
     # --- Audit Logs ---
 
-    def search_audit_logs(self, start_time=None, end_time=None, limit=100):
-        payload = self._scope({"limit": limit})
-        if start_time:
-            payload["start_time"] = start_time
-        if end_time:
-            payload["end_time"] = end_time
-        return self._post("/v1/audit/search", payload)
+    def _iter_audit(self, path, key, query=None):
+        """Audit entries one by one, newest first."""
+        offset = 0
+        while True:
+            page = self._post(path, self._scope(dict(
+                query or {}, sort="timestamp", order="desc", limit=PAGE, offset=offset))).get(key) or []
+            yield from page
+            offset += len(page)
+            if len(page) < PAGE:
+                return
 
-    def search_user_audit_logs(self, limit=100):
-        return self._post("/v1/audit/user/search", self._scope({"limit": limit}))
+    def search_audit_logs(self, start_time=None, end_time=None, limit=100):
+        query = {}
+        if start_time:
+            query["from_date"] = start_time
+        if end_time:
+            query["to_date"] = end_time
+        return list(itertools.islice(self._iter_audit("/v1/audit/search", "audit", query), limit))
+
+    def search_user_audit_logs(self, limit):
+        # This search has no date filter and doesn't return entries in time order.
+        return list(itertools.islice(self._iter_audit("/v1/audit/user/search", "audit_user"), limit))
 
     def download_device_log(self, device_id, log_level="info"):
         """POST /v1/storage/file/devicelog/download -- returns raw log text (text/plain)."""
-        try:
-            resp = self.session.post(self._url("/v1/storage/file/devicelog/download"),
-                                     json=self._scope({"device_id": device_id, "log_level": log_level}))
-            resp.raise_for_status()
-            return resp.text
-        except requests.HTTPError as exc:
-            raise_for_http_error(exc)
+        return self._request("POST", "/v1/storage/file/devicelog/download",
+                             json=self._scope({"device_id": device_id, "log_level": log_level})).text
 
     # --- Telemetry ---
 
@@ -347,18 +400,11 @@ class PercepxionClient:
 
     # --- Users ---
 
-    def search_users(self, search_string=None, limit=1000, offset=0, sort="username", order="asc"):
-        # /v2/user/search requires offset/limit/sort/order (6.13); response is
-        # {total, result:[{id, username, ..., enabled}]}.
-        payload = self._scope({
-            "offset": offset,
-            "limit": limit,
-            "sort": sort,
-            "order": order,
-        })
-        if search_string:
-            payload["search_string"] = search_string
-        return self._post("/v2/user/search", payload)
+    def search_all_users(self):
+        # /v2/user/search requires offset, limit, sort and order.
+        return self._search_all(
+            lambda limit, offset: self._post("/v2/user/search", self._scope(
+                {"offset": offset, "limit": limit, "sort": "username", "order": "asc"})), "result")
 
     def create_user(self, username, role, password=None):
         payload = self._scope({"username": username, "role": role})
@@ -369,7 +415,7 @@ class PercepxionClient:
     def set_users_enabled(self, user_ids, enable):
         """PUT /v1/user, bulk suspend (enable=False) or resume (enable=True).
 
-        Verified live 2026-08-27. Body is {users:[{user_id, enable}]}; tenant_id
+        Body is {users:[{user_id, enable}]}; tenant_id
         is added by _scope for project_admin.
         """
         users = [{"user_id": uid, "enable": bool(enable)} for uid in user_ids]
@@ -380,13 +426,7 @@ class PercepxionClient:
         users = [{"id": uid} for uid in user_ids]
         return self._delete("/v1/user", self._scope({"users": users}))
 
-    # --- Device registration ---
-
-    def register_device(self, payload):
-        """POST /v1/device/register, register a new device by serial/MAC."""
-        return self._post("/v1/device/register", self._scope(payload))
-
-    # --- AOOB sessions (endpoint paths TBD, confirm with Percepxion backend team against production API) ---
+    # --- AOOB sessions, for the deprecated percepxion_aoob_session module ---
 
     def initiate_session(self, device_id):
         """POST /v3/device/connect, initiate an OOB terminal session."""
@@ -396,11 +436,12 @@ class PercepxionClient:
         """POST /v3/device/disconnect, terminate an active OOB session."""
         return self._post("/v3/device/disconnect", self._scope({"session_id": session_id}))
 
-    # --- Event rules & actions (all shapes verified live 2026-08-27) ---
+    # --- Event rules & actions ---
 
-    def search_event_rules(self, limit=100, offset=0):
-        # Response: {total_results, rules:[{id, name, enable, device_ids, conditions, ...}]}
-        return self._post("/v1/event/rule/search", self._scope({"offset": offset, "limit": limit}))
+    def search_all_event_rules(self):
+        return self._search_all(
+            lambda limit, offset: self._post("/v1/event/rule/search", self._scope(
+                {"offset": offset, "limit": limit})), "rules")
 
     def create_event_rule(self, name, conditions, enable=True, device_id=None,
                           smart_group_id=None, device_search=None, app_code=None):
@@ -442,36 +483,25 @@ class PercepxionClient:
         return self._post("/v1/event/rule/delete", self._scope({"name": name}))
 
     def get_rule_actions(self, rule_name):
-        return self._post("/v1/event/action/get", self._scope({"rule_name": rule_name}))
+        """The notification actions of a rule. Percepxion answers with an error when it has none."""
+        try:
+            return self._post("/v1/event/action/get", self._scope({"rule_name": rule_name})).get("details") or []
+        except AnsibleLantronixError as exc:
+            if "failed to get action" in str(exc).lower():
+                return []
+            raise
 
-    def create_rule_action(self, rule_name, details, name=None, description=None):
+    def create_rule_action(self, rule_name, details, description=None):
         """POST /v1/event/action/create. details is a list of
         {action_type: email|sms, action: <target>, enable, reminder_interval}.
         """
-        payload = self._scope({"rule_name": rule_name, "details": details})
-        if name:
-            payload["name"] = name
+        # Percepxion refuses an action without a name of its own.
+        payload = self._scope({"rule_name": rule_name, "name": rule_name, "details": details})
         if description:
             payload["description"] = description
         return self._post("/v1/event/action/create", payload)
 
-    def delete_rule_action(self, app_code, rule_name):
-        """POST /v1/event/action/delete, by app_code + rule_name."""
-        return self._post("/v1/event/action/delete", self._scope({
-            "app_code": app_code, "rule_name": rule_name,
-        }))
-
-    def update_idle_connection(self, enable, timeout=None, consecutive_periods=None,
-                               reminder_interval=None, app_code=None):
-        """PUT /v1/event/idleconn/update (POST returns 405). One config per tenant."""
-        payload = self._scope({"enable": enable})
-        for key, val in (("timeout", timeout), ("consecutive_periods", consecutive_periods),
-                         ("reminder_interval", reminder_interval), ("app_code", app_code)):
-            if val is not None:
-                payload[key] = val
-        return self._put("/v1/event/idleconn/update", payload)
-
-    # --- Device tags (shapes verified live 2026-08-27) ---
+    # --- Device tags ---
 
     def list_device_tags(self):
         """POST /v3/device/tag/view, returns {tag:[{id, name, color, background_color}]}."""

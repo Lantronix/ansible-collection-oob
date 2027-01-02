@@ -23,9 +23,12 @@ notes:
   - Delete uses C(DELETE /v1/user) (bulk by user ID). Create uses
     C(POST /v2/user/create). Validate create and delete against your target
     deployment before relying on them in production.
-  - Suspending an account does not terminate sessions that user already has
-    open. Pair suspension with session termination on the appliances (see the
-    C(lockdown.yml) playbook shipped with this collection).
+  - Suspending an account also stops its open Percepxion sign-in, until the
+    account is resumed. It does not end sessions on the SLCs. Use
+    M(lantronix.oob.slc_sessions) for those, or the C(lockdown.yml) playbook
+    shipped with this collection, which does both.
+  - A task covers the accounts of one organization, the one in O(tenant_id). A
+    Project Admin who sets no O(tenant_id) gets the Project Admin accounts only.
   - With I(all_except), the account this connection is authenticated as is added
     to the allowlist automatically so a lockdown cannot cut off its own operator.
     List it explicitly anyway.
@@ -33,7 +36,7 @@ options:
   username:
     description:
       - Username to manage. Required for C(state=present) and C(state=absent).
-      - Exactly one of I(username), I(usernames), or I(all_except) must be set.
+      - Exactly one of I(username), I(usernames), or I(all_except) must be set, except with C(state=query).
     type: str
   usernames:
     description:
@@ -68,13 +71,15 @@ options:
       - C(absent) deletes the user if present.
       - C(suspended) disables an existing user's access.
       - C(enabled) restores a suspended user's access.
+      - C(query) returns the accounts and changes nothing. A Project Admin gets the Project Admin accounts,
+        or the accounts of one organization when I(tenant_id) is set. Added in 1.9.0.
     type: str
     default: present
-    choices: [present, absent, suspended, enabled]
+    choices: [present, absent, suspended, enabled, query]
   project_tag:
     description:
-      - Percepxion project tag to scope all operations.
-      - Overrides the C(percepxion_project_tag) inventory variable when set.
+      - Not used. Percepxion takes the project from the account you sign in with.
+      - Accepted so that playbooks that set it keep working.
     type: str
   tenant_id:
     description:
@@ -100,6 +105,11 @@ EXAMPLES = r"""
   lantronix.oob.percepxion_users:
     username: contractor
     state: enabled
+
+- name: List the accounts with their role and last sign-in
+  lantronix.oob.percepxion_users:
+    state: query
+  register: accounts
 
 - name: Remove a user
   lantronix.oob.percepxion_users:
@@ -133,8 +143,10 @@ username:
   returned: when I(username) is set
   type: str
 users:
-  description: Accounts whose state was changed (or would be, in check mode).
-  returned: when I(usernames) or I(all_except) is set
+  description:
+    - Accounts whose state was changed (or would be, in check mode).
+    - With C(state=query), all accounts, which also have C(email), C(firstname), C(lastname), C(role) and C(last_login_at).
+  returned: when I(usernames) or I(all_except) is set, or with C(state=query)
   type: list
   elements: dict
   sample:
@@ -161,7 +173,8 @@ def _make_client(connection, module):
         csrf_token=connection.get_csrf_token(),
         project_tag=module.params.get("project_tag") or connection.get_project_tag(),
         tenant_id=module.params.get("tenant_id") or connection.get_tenant_id(),
-        verify_ssl=connection.get_option("validate_certs"),
+        verify_ssl=connection.get_verify(),
+        renew=connection.renew_token,
     )
 
 
@@ -211,6 +224,15 @@ def _resolve_identifiers(identifiers, records, module):
     return resolved
 
 
+def _operator(connection, records, module):
+    """Username of the account this task is signed in with, which can sign in with its email address too."""
+    login = (connection.get_option("remote_user") or "").lower()
+    if not login:
+        module.fail_json(msg="all_except needs ansible_user, so that it doesn't suspend the account it runs with")
+    return set(u["username"] for u in records
+               if login in (u["username"].lower(), (_record_email(u) or "").lower()))
+
+
 def _bulk_enable(module, connection, client, records, state):
     """Suspend or resume a set of accounts with one PUT /v1/user call."""
     want_enabled = (state == "enabled")
@@ -219,12 +241,7 @@ def _bulk_enable(module, connection, client, records, state):
         targets = _resolve_identifiers(usernames, records, module)
     else:
         allow = set(_resolve_identifiers(module.params["all_except"], records, module))
-        try:
-            operator = connection.get_option("remote_user")
-        except Exception:  # option may not exist on every connection type
-            operator = None
-        if operator:
-            allow.add(operator)
+        allow |= _operator(connection, records, module)
         targets = dict((u["username"], u) for u in records
                        if u.get("username") and u["username"] not in allow)
 
@@ -242,6 +259,14 @@ def _bulk_enable(module, connection, client, records, state):
     module.exit_json(changed=changed, users=to_write, skipped=skipped)
 
 
+def _describe(record):
+    """An account as state=query returns it."""
+    account = dict((key, record.get(key) or "") for key in
+                   ("username", "email", "firstname", "lastname", "role", "last_login_at"))
+    account.update(user_id=record.get("id"), enabled=bool(record.get("enabled")))
+    return account
+
+
 def main():
     module = AnsibleModule(
         argument_spec=dict(
@@ -253,16 +278,20 @@ def main():
             role=dict(type="str"),
             password=dict(type="str", no_log=True),
             state=dict(type="str", default="present",
-                       choices=["present", "absent", "suspended", "enabled"]),
+                       choices=["present", "absent", "suspended", "enabled", "query"]),
         ),
         mutually_exclusive=[["username", "usernames", "all_except"]],
-        required_one_of=[["username", "usernames", "all_except"]],
         supports_check_mode=True,
     )
 
     state = module.params["state"]
     username = module.params.get("username")
     bulk = module.params.get("usernames") is not None or module.params.get("all_except") is not None
+
+    if state == "query" and (username or bulk):
+        module.fail_json(msg="state=query returns all accounts and doesn't take username, usernames or all_except")
+    if state != "query" and not (username or bulk):
+        module.fail_json(msg="one of the following is required: username, usernames, all_except")
 
     if bulk and state not in ("suspended", "enabled"):
         module.fail_json(msg="usernames and all_except are only valid with state=suspended or state=enabled")
@@ -274,12 +303,14 @@ def main():
 
     try:
         # search_string filters on name/email; fetch and match on username exactly.
-        result = client.search_users(limit=1000)
+        users = client.search_all_users()
     except AnsibleLantronixError as exc:
         module.fail_json(msg=str(exc))
 
-    # {"total": N, "result": [{id, username, enabled, ...}]}
-    records = [u for u in result.get("result", []) if "username" in u]
+    records = [u for u in users if u.get("username")]
+
+    if state == "query":
+        module.exit_json(changed=False, users=[_describe(u) for u in records])
 
     if bulk:
         try:
@@ -318,7 +349,7 @@ def main():
 
         elif state in ("suspended", "enabled"):
             if current is None:
-                module.fail_json(msg="cannot %s user '%s': user not found" % (state, username))
+                module.fail_json(msg="cannot %s user '%s': user not found" % ("suspend" if state == "suspended" else "enable", username))
             want_enabled = (state == "enabled")
             if bool(current.get("enabled")) != want_enabled:
                 changed = True

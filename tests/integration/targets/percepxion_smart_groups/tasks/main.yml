@@ -22,7 +22,7 @@
     - name: percepxion_smart_groups | check_mode | create smart group
       lantronix.oob.percepxion_smart_groups:
         name: "ansible-test-sg"
-        query_string: "firmware_version=9.7.0.0R8"
+        query_string: "firmware_ver:9.7.0.2R1"
         tenant_id: "{{ percepxion_tenant_id }}"
         state: present
       check_mode: true
@@ -43,7 +43,7 @@
     - name: Create test smart group
       lantronix.oob.percepxion_smart_groups:
         name: "ansible-test-sg"
-        query_string: "firmware_version=9.7.0.0R8"
+        query_string: "firmware_ver:9.7.0.2R1"
         tenant_id: "{{ percepxion_tenant_id }}"
         state: present
       register: create_result
@@ -68,7 +68,7 @@
     - name: Create same smart group again to verify idempotency
       lantronix.oob.percepxion_smart_groups:
         name: "ansible-test-sg"
-        query_string: "firmware_version=9.7.0.0R8"
+        query_string: "firmware_ver:9.7.0.2R1"
         tenant_id: "{{ percepxion_tenant_id }}"
         state: present
       register: idempotent_create
@@ -86,7 +86,7 @@
     - name: percepxion_smart_groups | modify | change query_string
       lantronix.oob.percepxion_smart_groups:
         name: "ansible-test-sg"
-        query_string: "firmware_version=9.7.0.0R9"
+        query_string: "firmware_ver:9.8.0.0R19"
         tenant_id: "{{ percepxion_tenant_id }}"
         state: present
       register: result_modify
@@ -145,7 +145,5 @@
       delegate_to: percepxion-primary
 
 # UNTESTED STATES:
-# - query_string modify on existing group: BUG B-2, module uses name-only idempotency; query_string changes
-#   are silently ignored. Regression test added in percepxion_smart_groups Tier 2 modify step to catch this bug.
 # - device_ids parameter: static membership (device_ids list) not tested; only query_string tested.
 # - smart group used by firmware job: behavior when deleting a group with active jobs is undocumented.

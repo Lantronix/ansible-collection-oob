@@ -76,7 +76,14 @@ def _rights_list(value):
 
 
 def parse_show_groups(text):
-    """Parse 'show groups' output into {lower_name: attrs}."""
+    """Parse 'show groups' output into {lower_name: attrs}.
+
+    Raises ValueError for output that is neither a group list nor the
+    statement that there are none. An empty or refused answer must not read
+    as "the group is already gone".
+    """
+    if not re.search(r"^\s*(Name:\s*\S|<no groups>)", clean_output(text), re.M):
+        raise ValueError("'show groups' did not return a group list: {0!r}".format(clean_output(text).strip()[:200]))
     groups = {}
     current = None
     for line in clean_output(text).split("\n"):
@@ -156,12 +163,32 @@ def port_set(value, all_tokens=None):
 
 def validate_name(name):
     """Return an error string, or None when the group name is usable."""
-    if not name or re.search(r"\s", name):
-        return "group name '{0}' must be non-empty and contain no spaces".format(name)
+    if not name or re.search(r"[\s\"'\x00-\x1f]", name):
+        return "group name '{0}' must be non-empty and contain no spaces or quotes".format(name)
     if len(name) > MAX_NAME_LENGTH:
         return "group name '{0}' exceeds {1} characters".format(name, MAX_NAME_LENGTH)
     if name.lower() in RESERVED_NAMES:
         return "group name '{0}' is reserved on the device".format(name)
+    return None
+
+
+def validate_group(group):
+    """Return an error string, or None when every value is a single word on the command line.
+
+    A space or a quote in a value would let it carry further parameters, such
+    as rights nobody asked for.
+    """
+    problem = validate_name(group["name"])
+    if problem:
+        return problem
+    values = [(option, group.get(option)) for option, dummy, dummy2, kind in ATTRIBUTES if kind != "bool"]
+    values += [("rights", right) for right in group.get("rights") or []]
+    for option, value in values:
+        if value is not None and re.search(r"[\s\"'\x00-\x1f]", value):
+            return "{0} of group '{1}' can't contain a space, a quote or a control character: {2!r}".format(
+                option, group["name"], value)
+        if option == "rights" and not re.match(r"^\w+$", value):
+            return "'{0}' in the rights of group '{1}' is not the name of a right".format(value, group["name"])
     return None
 
 

@@ -1,0 +1,31 @@
+---
+# Read-only: list sessions, and check which ones would be ended.
+
+- name: List sessions
+  lantronix.oob.slc_sessions:
+  register: listed
+  delegate_to: slc9000
+
+- name: Verify that the session of this test is in the list
+  ansible.builtin.assert:
+    that:
+      - listed.changed is false
+      - listed.sessions | length > 0
+      - listed.sessions[0].id is defined
+      - listed.sessions[0].username is defined
+
+- name: Ask which sessions would be ended
+  lantronix.oob.slc_sessions:
+    state: absent
+    all_except: []
+  check_mode: true
+  register: checked
+  delegate_to: slc9000
+
+- name: Verify that the sessions of the signed-in user would stay open
+  ansible.builtin.assert:
+    that:
+      - checked.terminated | selectattr('username', 'equalto', slc_read_username) | list | length == 0
+
+# UNTESTED STATES:
+# - ending a session: covered by unit tests only.

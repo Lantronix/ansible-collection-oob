@@ -29,6 +29,7 @@ def run_module(params, check_mode=False):
 
                 mock_conn = MagicMock()
                 mock_conn.get_token.return_value = "test-token"
+                mock_conn.get_verify.return_value = False
                 _conn_opts = {"host": "192.0.2.1", "validate_certs": False}
                 mock_conn.get_option.side_effect = _conn_opts.get
                 mock_conn_cls.return_value = mock_conn
@@ -118,6 +119,7 @@ def test_batch_fails_when_post_config_batch_cannot_confirm_success():
 
                 mock_conn = MagicMock()
                 mock_conn.get_token.return_value = "test-token"
+                mock_conn.get_verify.return_value = False
                 _conn_opts = {"host": "192.0.2.1", "validate_certs": False}
                 mock_conn.get_option.side_effect = _conn_opts.get
                 mock_conn_cls.return_value = mock_conn

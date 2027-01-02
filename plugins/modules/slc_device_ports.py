@@ -131,7 +131,9 @@ def _port_key(value):
 
 
 def _all_unknown(ports):
-    return bool(ports) and all(p.get("discovery_state") == "Unknown" for p in ports)
+    """Whether no port that uses discovery has a state. A port with discovery off reports User Driven."""
+    states = [p.get("discovery_state") for p in ports if p.get("discovery_state") != "User Driven"]
+    return bool(states) and all(state == "Unknown" for state in states)
 
 
 def main():
@@ -145,7 +147,8 @@ def main():
     )
 
     connection = Connection(module._socket_path)
-    client = SLC9Client(host=connection.get_option("host"), token=connection.get_token(), verify_ssl=connection.get_option("validate_certs"))
+    client = SLC9Client(host=connection.get_option("host"), token=connection.get_token(),
+                        verify_ssl=connection.get_verify(), renew=connection.renew_token)
 
     try:
         ports = client.get_ports().get("ports", [])
@@ -169,7 +172,7 @@ def main():
                                  "discovery state for its ports.".format(HELD_ONLY_MIN_FIRMWARE))
             return
         if _all_unknown(ports):
-            module.fail_json(msg="The SLC could not read its discovery states (every port shows Unknown), "
+            module.fail_json(msg="The SLC could not read its discovery states (they show Unknown), "
                                  "so held ports can't be listed. Try again in a few seconds.")
             return
         unknown = [str(p.get("id")) for p in ports if p.get("discovery_state") == "Unknown"]

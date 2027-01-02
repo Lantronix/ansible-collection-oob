@@ -23,13 +23,29 @@ from ansible.module_utils.connection import ConnectionError
 class HttpApi(HttpApiBase):
     """HttpApi plugin for SLC9000 REST API v2."""
 
+    def get_verify(self):
+        """True, False, or the path of the CA file in ansible_httpapi_ca_path."""
+        if not self.connection.get_option("validate_certs"):
+            return False
+        try:
+            return self.connection.get_option("ca_path") or True
+        except KeyError:  # ansible.netcommon before 5.2.0 has no ca_path option
+            return True
+
+    def _ssl_context(self):
+        verify = self.get_verify()
+        ctx = ssl.create_default_context(cafile=verify if isinstance(verify, str) else None)
+        if not verify:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+
     def login(self, username, password):
         # mini_httpd on SLC9000 cannot handle HTTP requests where headers and
         # body arrive in separate TCP writes. requests/http.client always split
         # them. We use raw sockets with a single sendall() to keep the full
         # request in one TLS record.
         host = self.connection.get_option("host")
-        verify = self.connection.get_option("validate_certs")
 
         body_bytes = json.dumps(
             {"username": username, "password": password},
@@ -46,10 +62,7 @@ class HttpApi(HttpApiBase):
             + body_bytes
         )
 
-        ctx = ssl.create_default_context()
-        if not verify:
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
+        ctx = self._ssl_context()
 
         try:
             raw_sock = socket.create_connection((host, 443), timeout=30)
@@ -98,7 +111,6 @@ class HttpApi(HttpApiBase):
         token = auth.get("X-auth-token")
         if token:
             host = self.connection.get_option("host")
-            verify = self.connection.get_option("validate_certs")
 
             request = (
                 b"DELETE /api/v2/user/login HTTP/1.1\r\n"
@@ -109,12 +121,8 @@ class HttpApi(HttpApiBase):
                 + b"\r\n"
             )
 
-            ctx = ssl.create_default_context()
-            if not verify:
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
-
             try:
+                ctx = self._ssl_context()
                 raw_sock = socket.create_connection((host, 443), timeout=10)
                 tls_sock = ctx.wrap_socket(raw_sock, server_hostname=host)
                 tls_sock.sendall(request)
@@ -131,6 +139,11 @@ class HttpApi(HttpApiBase):
         if self.connection._auth is None:
             self.connection._connect()
         return (self.connection._auth or {}).get("X-auth-token")
+
+    def renew_token(self):
+        """Sign in again after the SLC ended the session, and return the new token."""
+        self.login(self.connection.get_option("remote_user"), self.connection.get_option("password"))
+        return self.connection._auth["X-auth-token"]
 
     def handle_httperror(self, exc):
         if not hasattr(exc, "code"):

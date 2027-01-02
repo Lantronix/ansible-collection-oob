@@ -13,6 +13,9 @@ on:
         type: choice
         options: [all, read, write]
 
+permissions:
+  contents: read
+
 jobs:
   sanity:
     runs-on: ubuntu-latest
@@ -84,6 +87,7 @@ jobs:
           MANAGED_DEVICE_PASS: ${{ secrets.MANAGED_DEVICE_PASSWORD }}
           MANAGED_DEVICE_CMD: ${{ secrets.MANAGED_DEVICE_CONSOLE_COMMAND }}
         run: |
+          umask 077
           cat > tests/integration/integration_config.yml << 'ENDOFCONFIG'
           slc_read_host: "${SLC_READ_HOST}"
           slc_read_username: "${SLC_READ_USER}"
@@ -108,16 +112,10 @@ jobs:
           managed_device_console_command: "${MANAGED_DEVICE_CMD}"
           managed_device_port: 1
           ENDOFCONFIG
-          envsubst < tests/integration/integration_config.yml > /tmp/ic.yml && mv /tmp/ic.yml tests/integration/integration_config.yml
+          envsubst < tests/integration/integration_config.yml > integration_config.tmp && mv integration_config.tmp tests/integration/integration_config.yml
       - name: Run write-lane setup
         working-directory: ansible_collections/lantronix/oob
         run: ansible-test integration setup_write_lane --python 3.11
-      - name: Upload config snapshot
-        uses: actions/upload-artifact@v7
-        with:
-          name: write-lane-config-snapshot
-          path: /tmp/write_lane_config_snapshot.txt
-          if-no-files-found: warn
 
   integration_read:
     runs-on: self-hosted
@@ -138,6 +136,7 @@ jobs:
           PX_READ_USER: ${{ secrets.PX_PROJECT_USER }}
           PX_READ_PASS: ${{ secrets.PX_PROJECT_PASSWORD }}
         run: |
+          umask 077
           cat > tests/integration/integration_config.yml << 'ENDOFCONFIG'
           slc_read_host: "${SLC_READ_HOST}"
           slc_read_username: "${SLC_READ_USER}"
@@ -147,7 +146,7 @@ jobs:
           percepxion_read_username: "${PX_READ_USER}"
           percepxion_read_password: "${PX_READ_PASS}"
           ENDOFCONFIG
-          envsubst < tests/integration/integration_config.yml > /tmp/ic.yml && mv /tmp/ic.yml tests/integration/integration_config.yml
+          envsubst < tests/integration/integration_config.yml > integration_config.tmp && mv integration_config.tmp tests/integration/integration_config.yml
       - name: Log firmware version (read lane)
         working-directory: ansible_collections/lantronix/oob
         run: ansible-test integration slc_facts --python 3.11
@@ -157,10 +156,10 @@ jobs:
         run: |
           ansible-test integration \
             slc_config slc_device_ports slc_facts slc_firmware \
-            slc_managed_devices slc_network slc_system slc_users \
+            slc_managed_devices slc_network slc_sessions slc_settings slc_system slc_users \
             percepxion_aoob_session percepxion_audit_logs percepxion_config \
             percepxion_devices percepxion_facts percepxion_firmware \
-            percepxion_import_devices percepxion_jobs percepxion_projects \
+            percepxion_import_devices percepxion_jobs percepxion_ports percepxion_projects \
             percepxion_smart_groups percepxion_telemetry percepxion_users \
             --python 3.11
       - name: Extract UNTESTED STATES to job summary
@@ -179,11 +178,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: ansible_collections/lantronix/oob
-      - name: Download config snapshot
-        uses: actions/download-artifact@v8
-        with:
-          name: write-lane-config-snapshot
-          path: /tmp
       - name: Write integration_config.yml from secrets
         working-directory: ansible_collections/lantronix/oob
         env:
@@ -206,6 +200,7 @@ jobs:
           MANAGED_DEVICE_PASS: ${{ secrets.MANAGED_DEVICE_PASSWORD }}
           MANAGED_DEVICE_CMD: ${{ secrets.MANAGED_DEVICE_CONSOLE_COMMAND }}
         run: |
+          umask 077
           cat > tests/integration/integration_config.yml << 'ENDOFCONFIG'
           slc_read_host: "${SLC_READ_HOST}"
           slc_read_username: "${SLC_READ_USER}"
@@ -227,7 +222,7 @@ jobs:
           managed_device_console_command: "${MANAGED_DEVICE_CMD}"
           managed_device_port: 1
           ENDOFCONFIG
-          envsubst < tests/integration/integration_config.yml > /tmp/ic.yml && mv /tmp/ic.yml tests/integration/integration_config.yml
+          envsubst < tests/integration/integration_config.yml > integration_config.tmp && mv integration_config.tmp tests/integration/integration_config.yml
       - name: Run write-lane integration tests
         working-directory: ansible_collections/lantronix/oob
         run: |
@@ -248,12 +243,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: ansible_collections/lantronix/oob
-      - name: Download config snapshot
-        uses: actions/download-artifact@v8
-        with:
-          name: write-lane-config-snapshot
-          path: /tmp
-        continue-on-error: true
       - name: Write integration_config.yml from secrets
         working-directory: ansible_collections/lantronix/oob
         env:
@@ -262,13 +251,14 @@ jobs:
           SLC_WRITE_PASS: ${{ secrets.SLC9K_WRITE_PASSWORD }}
           SLC_WRITE_HOSTNAME: ${{ secrets.SLC9K_WRITE_HOSTNAME }}
         run: |
+          umask 077
           cat > tests/integration/integration_config.yml << 'ENDOFCONFIG'
           slc_write_host: "${SLC_WRITE_HOST}"
           slc_write_username: "${SLC_WRITE_USER}"
           slc_write_password: "${SLC_WRITE_PASS}"
           slc_write_hostname: "${SLC_WRITE_HOSTNAME}"
           ENDOFCONFIG
-          envsubst < tests/integration/integration_config.yml > /tmp/ic.yml && mv /tmp/ic.yml tests/integration/integration_config.yml
+          envsubst < tests/integration/integration_config.yml > integration_config.tmp && mv integration_config.tmp tests/integration/integration_config.yml
       - name: Run write-lane teardown
         working-directory: ansible_collections/lantronix/oob
         run: ansible-test integration teardown_write_lane --python 3.11

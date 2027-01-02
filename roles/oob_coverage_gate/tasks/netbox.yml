@@ -4,6 +4,7 @@
     url: "{{ _oob_coverage_gate_base }}/api/extras/scripts/?limit=1000"
     headers: "{{ _oob_coverage_gate_headers }}"
     validate_certs: "{{ oob_coverage_gate_validate_certs }}"
+    follow_redirects: none
   register: _oob_coverage_gate_scripts
   check_mode: false
   failed_when: false
@@ -38,6 +39,7 @@
       commit: false
     status_code: [200, 201]
     validate_certs: "{{ oob_coverage_gate_validate_certs }}"
+    follow_redirects: none
   register: _oob_coverage_gate_start
   changed_when: false
   check_mode: false
@@ -60,6 +62,7 @@
     url: "{{ _oob_coverage_gate_base }}/api/extras/scripts/{{ _oob_coverage_gate_script[0].id }}/"
     headers: "{{ _oob_coverage_gate_headers }}"
     validate_certs: "{{ oob_coverage_gate_validate_certs }}"
+    follow_redirects: none
   register: _oob_coverage_gate_job
   until: >-
     _oob_coverage_gate_job.json.result.id | default(0) != _oob_coverage_gate_start.json.result.id

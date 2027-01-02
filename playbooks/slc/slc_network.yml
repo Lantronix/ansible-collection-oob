@@ -8,32 +8,45 @@
 #
 # Interface names: eth1 (primary management), eth2 (secondary), etc.
 #
-# WARNING: Changing the management interface IP without console access
-#   will disconnect your session. Always have an OOB path (serial console
-#   or Percepxion session) before reconfiguring management interfaces.
+# WARNING: A new address on the interface Ansible connects to takes effect at
+#   once, and the device then answers only at the new address. Have a second
+#   path to it (serial console or Percepxion) first, and update ansible_host
+#   in your inventory afterwards.
 #
-# Run:
-#   ansible-playbook -i inventory.yml playbooks/slc/slc_network.yml
+# Run (static address):
+#   ansible-playbook -i inventory.yml playbooks/slc/slc_network.yml --limit slc9k-primary \
+#     -e "target_interface=eth2 static_ip=192.0.2.50 netmask=255.255.255.0"
 #
-# Override interface at runtime:
-#   ansible-playbook -i inventory.yml playbooks/slc/slc_network.yml \
-#     -e "target_interface=eth2 static_ip=10.0.1.50 netmask=255.255.255.0"
+# Run (DHCP):
+#   ansible-playbook -i inventory.yml playbooks/slc/slc_network.yml --limit slc9k-primary \
+#     -e "target_interface=eth2 use_dhcp=true"
 
 - name: Configure SLC9000 ethernet interfaces
   hosts: slc_devices
   gather_facts: false
 
   vars:
-    # Which interface to configure. Common values: eth1, eth2
-    target_interface: eth1
+    # Required: which interface to configure, eth1 to eth4.
+    target_interface: ""
 
     # Set use_dhcp: true to enable DHCP on the interface.
     # Set use_dhcp: false and provide static_ip + netmask for a static address.
     use_dhcp: false
-    static_ip: "192.0.2.10"          # Ignored when use_dhcp=true
+    static_ip: ""                    # Required unless use_dhcp=true
     netmask: "255.255.255.0"         # Ignored when use_dhcp=true
 
   tasks:
+
+    - name: Require an interface, and an address or DHCP
+      ansible.builtin.assert:
+        that:
+          - target_interface | length > 0
+          - use_dhcp | bool or static_ip | length > 0
+          - use_dhcp | bool or ansible_play_hosts_all | length == 1
+        fail_msg: >-
+          Set target_interface, and either static_ip or use_dhcp=true. A static address is for one
+          device, so limit the run to it with --limit.
+        quiet: true
 
     # --- Option A: Enable DHCP ---
     - name: Enable DHCP on {{ target_interface }}

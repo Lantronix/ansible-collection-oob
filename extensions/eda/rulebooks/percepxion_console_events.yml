@@ -46,6 +46,12 @@
 
     - name: Console port attachment changed
       condition: event.type == "percepxion.port.attached_changed"
+      # One report per port after 30 quiet seconds, so a port that flaps doesn't start a playbook each time.
+      throttle:
+        once_after: 30 seconds
+        group_by_attributes:
+          - event.device.id
+          - event.data.port
       action:
         run_playbook:
           name: lantronix.oob.eda_port_attached

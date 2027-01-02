@@ -54,6 +54,11 @@ from ansible.plugins.httpapi import HttpApiBase
 from ansible.module_utils.connection import ConnectionError
 
 
+# Percepxion ties a token to the User-Agent that signed in and answers "Invalid token" to any other.
+# PercepxionClient sends the same value.
+USER_AGENT = "lantronix.oob"
+
+
 class HttpApi(HttpApiBase):
     """HttpApi plugin for Percepxion REST API (OpenAPI 3.0.1, v6.12+)."""
 
@@ -67,23 +72,36 @@ class HttpApi(HttpApiBase):
         api_host = self.get_option("percepxion_api_host")
         return api_host if api_host else self.connection.get_option("host")
 
+    def get_verify(self):
+        """True, False, or the path of the CA file in ansible_httpapi_ca_path."""
+        if not self.connection.get_option("validate_certs"):
+            return False
+        try:
+            return self.connection.get_option("ca_path") or True
+        except KeyError:  # ansible.netcommon before 5.2.0 has no ca_path option
+            return True
+
     def login(self, username, password):
         # Use requests directly, netcommon's send() injects an Authorization: Basic
         # header when _auth is None, which causes Percepxion to issue an invalid token.
         if not HAS_REQUESTS:
             raise ConnectionError("The requests Python library is required for this plugin.")
         host = self.get_api_host()
-        verify = self.connection.get_option("validate_certs")
+        verify = self.get_verify()
         url = "https://{0}/api/v2/user/login".format(host)
         try:
             resp = _requests.post(
                 url,
                 json={"username": username, "password": password},
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
                 verify=verify,
                 timeout=30,
+                # The password must not follow a redirect to another host.
+                allow_redirects=False,
             )
             resp.raise_for_status()
+            if 300 <= resp.status_code < 400:
+                raise ValueError("{0} redirects the sign-in. Check the host name.".format(host))
             body = resp.json()
         except Exception as exc:
             raise ConnectionError("Percepxion login failed: {0}".format(str(exc)))
@@ -115,6 +133,11 @@ class HttpApi(HttpApiBase):
     def get_token(self):
         self._ensure_logged_in()
         return (self.connection._auth or {}).get("x-mystq-token")
+
+    def renew_token(self):
+        """Sign in again and return the new tokens. Percepxion ends a session when the same account signs in elsewhere."""
+        self.login(self.connection.get_option("remote_user"), self.connection.get_option("password"))
+        return [self.connection._auth["x-mystq-token"], self.connection._auth["x-csrf-token"]]
 
     def get_csrf_token(self):
         self._ensure_logged_in()
@@ -156,6 +179,7 @@ class HttpApi(HttpApiBase):
 
         req_headers = dict(self.connection._auth or {})
         req_headers["Content-Type"] = "application/json"
+        req_headers["User-Agent"] = USER_AGENT
         if extra_headers:
             req_headers.update(extra_headers)
 

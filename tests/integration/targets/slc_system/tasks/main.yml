@@ -4,11 +4,6 @@
 # Hostname is NOT changed, it would affect DNS, DHCP, and Percepxion enrollment.
 # Reboot is NOT tested, it would disrupt the lab.
 #
-# site_tag (exposed as 'description' in the module) does not persist after a REST
-# API write in firmware 9.7.0.0R9. The write triggers a subsystem restart and the
-# value reverts. Idempotency for description cannot be validated via API roundtrip
-# on this firmware version.
-#
 # Strategy: use check_mode to validate the module's comparison logic against the
 # hostname field (which is readable and stable) without making any actual writes.
 
@@ -77,7 +72,6 @@
 
 # UNTESTED STATES:
 # - state=reboot: excluded from CI (would terminate the test session and fail all subsequent tests).
-# - description (site_tag) persistence: POST /system/identity with site_tag triggers subsystem restart
-#   and the value reverts in firmware 9.7.0.0R9. Cannot be validated via API roundtrip on this firmware.
+# - description (site_tag) persistence: covered by slc_system_write.
 # - hostname change: causes TCP drop and subsystem restart on write lane; deferred to manual lab test.
 # - hostname with special characters: behavior for hostnames with underscores, dots is untested.

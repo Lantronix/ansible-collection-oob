@@ -88,7 +88,7 @@ def main():
         }
     }
 
-    with open(output_path, "w") as f:
+    with os.fdopen(os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         yaml.dump(inventory, f, default_flow_style=False, allow_unicode=True)
 
     print("Inventory written to: {}".format(output_path))

@@ -34,7 +34,7 @@
     # Get from percepxion_devices.yml output.
     device_id: ""
 
-    # ISO 8601 time range for filtering device audit logs.
+    # ISO 8601 time range for the device and user audit logs.
     # Leave empty to return the most recent entries up to the limit.
     start: ""
     end: ""

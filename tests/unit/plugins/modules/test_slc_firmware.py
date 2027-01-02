@@ -1,132 +1,79 @@
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
-from unittest.mock import patch, MagicMock
 from ansible_collections.lantronix.oob.plugins.modules import slc_firmware
+from ansible_collections.lantronix.oob.tests.unit.plugins.modules.slc_api import run, writes_of
 
-MOCK_STATUS = {
-    "current_firmware_version": "9.7.0.0R8",
-    "alternate_firmware_version": "9.6.0.0R5",
-    "current_boot_bank": "1",
+VERSION = {"current_boot_bank": 2, "current_firmware_version": "9.7.0.2R1", "alternate_firmware_version": "9.7.0.0R21",
+           "firmware_update_date": "2026-11-20T14:02:11Z", "firmware_update_status": "SUCCESS"}
+RELEASE = {"up_to_date": False, "latest_version": "9.8.0.0R19", "latest_version_url": "https://u/f.tgz", "latest_version_notes": "https://u/n.txt"}
+OK = {"status": 200, "code": "SUCCESS"}
+ANSWERS = {
+    "GET /firmware/version": VERSION,
+    "GET /firmware/update_status": {"status": "none", "message": ["No firmware update in process."]},
+    "GET /firmware/check": RELEASE,
+    "GET /firmware/log": {"logs": "Update Start: x\nUpdate End: y"},
+    "POST /firmware/update": OK,
+    "PUT /firmware/bootbank": OK,
 }
-
-MOCK_UPDATE_STATUS = {
-    "status": "idle",
-    "progress": 0,
-}
+UPDATE = {"state": "update", "url": "https://files.example.com/slc9update-9.8.0.0R19.tgz", "md5_key": "abc123", "description": "test"}
 
 
-def run_module(params, check_mode=False):
-    with patch("ansible_collections.lantronix.oob.plugins.modules.slc_firmware.AnsibleModule") as mock_mod:
-        with patch("ansible_collections.lantronix.oob.plugins.modules.slc_firmware.Connection") as mock_conn_cls:
-            with patch("ansible_collections.lantronix.oob.plugins.modules.slc_firmware.SLC9Client") as mock_cls:
-                instance = MagicMock()
-                instance.get_firmware_status.return_value = MOCK_STATUS
-                instance.get_firmware_update_status.return_value = MOCK_UPDATE_STATUS
-                instance.trigger_firmware_update.return_value = {}
-                mock_cls.return_value = instance
-
-                mock_conn = MagicMock()
-                mock_conn.get_token.return_value = "test-token"
-                _conn_opts = {"host": "192.0.2.1", "validate_certs": False}
-                mock_conn.get_option.side_effect = _conn_opts.get
-                mock_conn_cls.return_value = mock_conn
-
-                m = MagicMock()
-                m.params = params
-                m.check_mode = check_mode
-                m._socket_path = "/tmp/fake-socket"
-                mock_mod.return_value = m
-
-                slc_firmware.main()
-                return m, instance, mock_cls
+def test_check():
+    r = run(slc_firmware, {"state": "check"}, ANSWERS)
+    assert r["changed"] is False and not writes_of(r)
+    assert r["firmware"] == {
+        "current_firmware_version": "9.7.0.2R1", "alternate_firmware_version": "9.7.0.0R21", "active_bank": "bank2",
+        "last_update_date": "2026-11-20T14:02:11Z", "last_update_result": "SUCCESS", "update_status": "none",
+        "update_message": ["No firmware update in process."], "update_progress": 0}
+    assert "release" not in r and "log" not in r and len(r.calls) == 2
 
 
-def test_check_returns_version_unchanged():
-    m, client, mock_cls = run_module({"state": "check", "url": None, "md5_key": None, "reboot_after_update": False, "description": ""})
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    assert kwargs["firmware"]["current_firmware_version"] == "9.7.0.0R8"
-    assert kwargs["firmware"]["update_status"] == "idle"
-    client.trigger_firmware_update.assert_not_called()
+def test_release_and_log_on_request():
+    r = run(slc_firmware, {"state": "check", "gather_release": True, "gather_log": True}, ANSWERS)
+    assert r["release"] == RELEASE and r["log"].startswith("Update Start")
 
 
-def test_update_triggers_client_call():
-    m, client, mock_cls = run_module({
-        "state": "update",
-        "url": "https://downloads.lantronix.com/firmware/9.8.0.0R1.bin",
-        "md5_key": "abc123",
-        "reboot_after_update": False,
-        "description": "",
-    })
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.trigger_firmware_update.assert_called_once_with(
-        file_url="https://downloads.lantronix.com/firmware/9.8.0.0R1.bin",
-        md5_key="abc123",
-        reboot_after_update=False,
-        description="",
-    )
+def test_release_check_that_fails():
+    unreachable = {"status": 400, "code": "HOST_UNREACHABLE", "message": ["Invalid host: update.lantronix.com"]}
+    r = run(slc_firmware, {"state": "check", "gather_release": True}, dict(ANSWERS, **{"GET /firmware/check": unreachable}))
+    assert r["failed"] and "update.lantronix.com" in r["msg"]
 
 
-def test_update_with_bank_passes_bank():
-    m, client, mock_cls = run_module({
-        "state": "update",
-        "url": "https://downloads.lantronix.com/firmware/9.8.0.0R1.bin",
-        "md5_key": "def456",
-        "reboot_after_update": True,
-        "description": "test update",
-    })
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.trigger_firmware_update.assert_called_once_with(
-        file_url="https://downloads.lantronix.com/firmware/9.8.0.0R1.bin",
-        md5_key="def456",
-        reboot_after_update=True,
-        description="test update",
-    )
+def test_update():
+    for reboot in (False, True):
+        r = run(slc_firmware, dict(UPDATE, reboot_after_update=reboot), ANSWERS)
+        assert r["changed"] is True
+        assert writes_of(r) == [("POST", "/firmware/update", {
+            "file_url": UPDATE["url"], "key": "abc123", "reboot_after_update": reboot, "description": "test"})]
 
 
-def test_check_mode_blocks_update():
-    m, client, mock_cls = run_module(
-        {
-            "state": "update",
-            "url": "https://downloads.lantronix.com/firmware/9.8.0.0R1.bin",
-            "md5_key": "abc123",
-            "reboot_after_update": False,
-            "description": "",
-        },
-        check_mode=True,
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.trigger_firmware_update.assert_not_called()
+def test_update_needs_url_and_key():
+    assert run(slc_firmware, {"state": "update"}, ANSWERS)["failed"]
 
 
-def test_slc_firmware_passes_validate_certs_to_client():
-    m, _instance, mock_cls = run_module({"state": "check", "url": None, "md5_key": None, "reboot_after_update": False, "description": ""})
-    call_kwargs = mock_cls.call_args[1]
-    assert "verify_ssl" in call_kwargs
-    assert call_kwargs["verify_ssl"] is False
+def test_boot_bank():
+    for bank, number in (("alternate", 1), ("current", 2), ("1", 1), ("2", 2)):
+        r = run(slc_firmware, {"state": "boot_bank", "boot_bank": bank}, ANSWERS)
+        assert r["changed"] is True and r["next_boot_bank"] == "bank{0}".format(number)
+        assert writes_of(r) == [("PUT", "/firmware/bootbank", {"bank": number})]
+    assert run(slc_firmware, {"state": "boot_bank"}, ANSWERS)["failed"]
 
 
-def test_check_maps_version_endpoint_fields():
-    status = {"current_firmware_version": "9.7.0.2R1", "alternate_firmware_version": "9.7.0.0R21",
-              "current_boot_bank": 2, "firmware_update_date": "2026-11-20T14:02:11Z",
-              "firmware_update_status": "success"}
-    with patch("ansible_collections.lantronix.oob.plugins.modules.slc_firmware.AnsibleModule") as mock_mod:
-        with patch("ansible_collections.lantronix.oob.plugins.modules.slc_firmware.Connection"):
-            with patch("ansible_collections.lantronix.oob.plugins.modules.slc_firmware.SLC9Client") as mock_cls:
-                mock_cls.return_value.get_firmware_status.return_value = status
-                mock_cls.return_value.get_firmware_update_status.return_value = {"status": "none", "message": ["idle"]}
-                m = MagicMock()
-                m.params = {"state": "check"}
-                mock_mod.return_value = m
-                slc_firmware.main()
-    fw = m.exit_json.call_args[1]["firmware"]
-    assert fw["active_bank"] == "bank2"
-    assert fw["last_update_date"] == "2026-11-20T14:02:11Z"
-    assert fw["last_update_result"] == "success"
-    assert fw["update_status"] == "none"
-    assert fw["update_message"] == ["idle"]
-    assert fw["update_progress"] == 0
+def test_boot_bank_when_the_running_bank_is_unknown():
+    answers = dict(ANSWERS, **{"GET /firmware/version": dict(VERSION, current_boot_bank="")})
+    r = run(slc_firmware, {"state": "boot_bank", "boot_bank": "alternate"}, answers)
+    assert r["failed"] and not writes_of(r)
+    assert run(slc_firmware, {"state": "boot_bank", "boot_bank": "1"}, answers)["changed"] is True
+
+
+def test_boot_bank_refused():
+    refused = {"status": 400, "code": "ERROR", "message": ["Failed to set boot bank"]}
+    r = run(slc_firmware, {"state": "boot_bank", "boot_bank": "1"}, dict(ANSWERS, **{"PUT /firmware/bootbank": refused}))
+    assert r["failed"] and "Failed to set boot bank" in r["msg"]
+
+
+def test_check_mode():
+    for params in (UPDATE, {"state": "boot_bank", "boot_bank": "alternate"}):
+        r = run(slc_firmware, params, ANSWERS, check_mode=True)
+        assert r["changed"] is True and not writes_of(r)

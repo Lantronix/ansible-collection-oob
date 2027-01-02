@@ -5,8 +5,9 @@
 # What this does (in order):
 #   1. Gather device facts to confirm connectivity and baseline identity
 #   2. Set hostname and description
-#   3. Configure the management interface (static IP or DHCP)
-#   4. Apply baseline NTP and syslog settings via batch CLI commands
+#   3. Apply baseline NTP and syslog settings via batch CLI commands
+#   4. Configure the management interface (static IP or DHCP), if you ask for it.
+#      The device then answers only at its new address, so this step is last.
 #
 # The SLC stores each change as it is applied, so there is no save step.
 #
@@ -21,12 +22,12 @@
 #
 # Run:
 #   ansible-playbook -i inventory.yml playbooks/combo/day1_slc_onboarding.yml \
-#     --limit slc9k-primary
+#     --limit slc9k-primary -e "device_hostname=slc9k-dc2-rack7"
 #
-# Override specific vars at runtime:
+# Run (and move the device to its final address):
 #   ansible-playbook -i inventory.yml playbooks/combo/day1_slc_onboarding.yml \
 #     --limit slc9k-primary \
-#     -e "device_hostname=slc9k-dc2-rack7 static_ip=10.20.30.50"
+#     -e "device_hostname=slc9k-dc2-rack7 static_ip=192.0.2.50 netmask=255.255.255.0"
 
 - name: Day-1 SLC9000 onboarding
   hosts: slc_devices
@@ -34,13 +35,13 @@
 
   vars:
     # ---- Identity ----
-    device_hostname: "slc9k-dc1-rack1"
-    device_description: "Data Center 1, Rack 1, OOB console server"
+    device_hostname: ""          # Required
+    device_description: ""       # Site tag, up to 25 characters, for example "DC1 rack 1"
 
     # ---- Network (management interface) ----
     management_interface: "eth1"
     use_dhcp: false
-    static_ip: "192.0.2.10"      # Ignored when use_dhcp=true
+    static_ip: ""                # Leave empty to keep the current address
     netmask: "255.255.255.0"     # Ignored when use_dhcp=true
 
     # ---- Baseline config (applied via batch CLI commands) ----
@@ -50,9 +51,17 @@
       - "1.pool.ntp.org"
 
     # Set to your syslog collector IP. Leave empty to skip syslog configuration.
-    syslog_host: "192.0.2.100"
+    syslog_host: ""
 
   tasks:
+
+    - name: Require one device and its hostname
+      ansible.builtin.assert:
+        that:
+          - device_hostname | length > 0
+          - ansible_play_hosts_all | length == 1
+        fail_msg: "Set device_hostname, and limit the run to one device with --limit."
+        quiet: true
 
     # ---- Step 1: Confirm connectivity and identity ----
     - name: "Step 1: Gather device facts"
@@ -70,7 +79,7 @@
     - name: "Step 2: Set hostname to {{ device_hostname }}"
       lantronix.oob.slc_system:
         hostname: "{{ device_hostname }}"
-        description: "{{ device_description }}"
+        description: "{{ device_description | default(omit, true) }}"
         state: present
       register: identity_result
 
@@ -78,32 +87,8 @@
       ansible.builtin.debug:
         msg: "Hostname set (changed={{ identity_result.changed }})"
 
-    # ---- Step 3: Configure management interface ----
-    - name: "Step 3a: Enable DHCP on {{ management_interface }}"
-      lantronix.oob.slc_network:
-        interface: "{{ management_interface }}"
-        dhcp: true
-      when: use_dhcp | bool
-      register: net_result_dhcp
-
-    - name: "Step 3b: Set static IP on {{ management_interface }}"
-      lantronix.oob.slc_network:
-        interface: "{{ management_interface }}"
-        dhcp: false
-        ipv4_address: "{{ static_ip }}"
-        netmask: "{{ netmask }}"
-      when: not (use_dhcp | bool)
-      register: net_result_static
-
-    - name: Confirm network config
-      ansible.builtin.debug:
-        msg: >-
-          Network configured (changed={{
-            (net_result_dhcp.changed if use_dhcp | bool else net_result_static.changed)
-            | default(false) }})
-
-    # ---- Step 4: Apply NTP and syslog via batch CLI ----
-    - name: "Step 4: Apply NTP and syslog baseline via batch commands"
+    # ---- Step 3: Apply NTP and syslog via batch CLI ----
+    - name: "Step 3: Apply NTP and syslog baseline via batch commands"
       lantronix.oob.slc_config:
         action: batch
         commands: >-
@@ -122,13 +107,38 @@
       ansible.builtin.debug:
         msg: "Baseline config applied (changed={{ batch_result.changed | default(false) }})"
 
+    # ---- Step 4: Configure management interface ----
+    # Last, because the device then answers only at its new address.
+    - name: "Step 4a: Enable DHCP on {{ management_interface }}"
+      lantronix.oob.slc_network:
+        interface: "{{ management_interface }}"
+        dhcp: true
+      when: use_dhcp | bool
+      register: net_result_dhcp
+
+    - name: "Step 4b: Set static IP on {{ management_interface }}"
+      lantronix.oob.slc_network:
+        interface: "{{ management_interface }}"
+        dhcp: false
+        ipv4_address: "{{ static_ip }}"
+        netmask: "{{ netmask }}"
+      when: not (use_dhcp | bool) and static_ip | length > 0
+      register: net_result_static
+
+    - name: Confirm network config
+      ansible.builtin.debug:
+        msg: >-
+          Network configured (changed={{
+            (net_result_dhcp.changed if use_dhcp | bool else net_result_static.changed)
+            | default(false) }})
+
     - name: Onboarding complete
       ansible.builtin.debug:
         msg: >-
           Day-1 onboarding complete for {{ inventory_hostname }}.
           hostname={{ device_hostname }},
           interface={{ management_interface }},
-          ip={{ static_ip if not (use_dhcp | bool) else 'dhcp' }},
+          ip={{ 'dhcp' if use_dhcp | bool else static_ip | default('unchanged', true) }},
           ntp={{ ntp_servers | join(', ') }},
           syslog={{ syslog_host if syslog_host | length > 0 else 'not configured' }}.
           The SLC stored each change as it was applied.

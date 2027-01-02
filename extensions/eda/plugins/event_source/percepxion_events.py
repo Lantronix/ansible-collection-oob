@@ -16,9 +16,10 @@ import ssl
 import sys
 import time
 from http import HTTPStatus
+from http.client import HTTPException
 from typing import TYPE_CHECKING
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
@@ -176,6 +177,19 @@ LOGGER = logging.getLogger(__name__)
 # Event data reaches playbooks as extra vars, which Ansible templates. Breaking up
 # these delimiters keeps device-supplied text inert.
 _JINJA_DELIMITERS = re.compile(r"([{][{%#])|([}%#][}])")
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    """Treat a redirect as an HTTP error, so the session token never goes to another host."""
+
+    def redirect_request(self, *_args: object) -> None:
+        """Follow nothing."""
+
+
+def open_url(req: Request, *, timeout: float, context: ssl.SSLContext) -> object:
+    """Send a request without following redirects."""
+    opener = build_opener(HTTPSHandler(context=context), _NoRedirect())
+    return opener.open(req, timeout=timeout)
 
 
 def neutralize(value: object) -> object:
@@ -462,7 +476,7 @@ def port_events(
 
 def wants_ports(dev: dict, port_devices: Collection[str]) -> bool:
     """Return whether a device's console ports should be read this poll."""
-    if str(dev.get("status") or "") != "Connected":
+    if str(dev.get("status") or "") != "Connected" or not dev.get("device_id"):
         return False
     if port_devices:
         return (
@@ -485,7 +499,7 @@ class PercepxionPoller:
         validate_certs: bool = True,
         request_interval: float = 1.0,
         search_string: str = "*",
-        opener: Callable[..., object] = urlopen,
+        opener: Callable[..., object] = open_url,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], object] = time.sleep,
     ) -> None:
@@ -536,7 +550,7 @@ class PercepxionPoller:
             return resp.getcode(), resp.read()
         except HTTPError as exc:
             return exc.code, b""
-        except (URLError, OSError) as exc:
+        except (URLError, OSError, HTTPException) as exc:
             msg = f"POST {path} failed: {type(exc).__name__}"
             raise PercepxionError(msg) from exc
 

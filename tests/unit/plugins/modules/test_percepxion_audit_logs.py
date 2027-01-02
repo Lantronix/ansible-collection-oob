@@ -1,65 +1,57 @@
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
-from unittest.mock import patch, MagicMock
 from ansible_collections.lantronix.oob.plugins.modules import percepxion_audit_logs
+from ansible_collections.lantronix.oob.tests.unit.plugins.modules.percepxion_api import OP, run
 
-MOCK_DEVICE_LOGS = {"audit": [{"timestamp": "2026-04-01T00:00:00Z", "action": "login", "device_id": "dev-001"}]}
-MOCK_USER_LOGS = {"audit": [{"timestamp": "2026-04-01T00:00:00Z", "action": "create_user", "username": "netops"}]}
-MOCK_ACCESS_LOG = {"url": "https://storage/logs/dev-001.log"}
-
-
-def run_module(params):
-    with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_audit_logs.AnsibleModule") as mock_mod:
-        with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_audit_logs.Connection") as mock_conn_cls:
-            with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_audit_logs.PercepxionClient") as mock_cls:
-                instance = MagicMock()
-                instance.search_audit_logs.return_value = MOCK_DEVICE_LOGS
-                instance.search_user_audit_logs.return_value = MOCK_USER_LOGS
-                instance.download_device_log.return_value = MOCK_ACCESS_LOG
-                mock_cls.return_value = instance
-
-                mock_conn = MagicMock()
-                mock_conn.get_token.return_value = "test-token"
-                mock_conn.get_csrf_token.return_value = "test-csrf"
-                _conn_opts = {"host": "api.consoleflow.com", "validate_certs": False}
-                mock_conn.get_option.side_effect = _conn_opts.get
-                mock_conn_cls.return_value = mock_conn
-
-                m = MagicMock()
-                m.params = params
-                m.check_mode = False
-                m._socket_path = "/tmp/fake-socket"
-                mock_mod.return_value = m
-
-                percepxion_audit_logs.main()
-                return m, instance, mock_cls
+DEVICE = "/v1/audit/search"
+USER = "/v1/audit/user/search"
 
 
-def test_device_logs_returned():
-    m, client, mock_cls = run_module({"log_type": "device", "device_id": None, "start_time": None, "end_time": None, "limit": 100})
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    assert len(kwargs["audit_logs"]) == 1
-    client.search_audit_logs.assert_called_once()
+def entries(key, *times):
+    return {"total_result": len(times), key: [{"timestamp": t} for t in times]}
 
 
-def test_user_logs_returned():
-    m, client, mock_cls = run_module({"log_type": "user", "device_id": None, "start_time": None, "end_time": None, "limit": 100})
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    client.search_user_audit_logs.assert_called_once()
+def test_device_log_sends_the_time_window_newest_first():
+    r = run(percepxion_audit_logs, {"log_type": "device", "start_time": "2026-12-30T02:00:00+02:00", "end_time": "2026-12-31"},
+            {DEVICE: entries("audit", "2026-12-30T10:00:00Z")})
+    body = r.sent(DEVICE)[0]
+    assert body["from_date"] == "2026-12-30T00:00:00Z" and body["to_date"] == "2026-12-31T00:00:00Z"
+    assert body["order"] == "desc" and len(r["audit_logs"]) == 1
 
 
-def test_access_log_downloads_for_device():
-    m, client, mock_cls = run_module({"log_type": "access", "device_id": "dev-001", "start_time": None, "end_time": None, "limit": 100})
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    client.download_device_log.assert_called_once_with("dev-001", log_level="info")
+def test_limit_above_one_page():
+    page = {"audit": [{"timestamp": "2026-12-30T10:00:00Z"}] * 500}
+    r = run(percepxion_audit_logs, {"log_type": "device", "limit": 700}, {DEVICE: page})
+    assert len(r["audit_logs"]) == 700 and [b["offset"] for b in r.sent(DEVICE)] == [0, 500]
 
 
-def test_percepxion_audit_logs_passes_validate_certs_to_client():
-    m, _instance, mock_cls = run_module({"log_type": "device", "limit": 50, "start_time": None, "end_time": None, "device_id": None})
-    call_kwargs = mock_cls.call_args[1]
-    assert "verify_ssl" in call_kwargs
-    assert call_kwargs["verify_ssl"] is False
+def test_user_log_reads_audit_user_and_sorts_and_filters_it():
+    times = ("2026-12-30T12:00:00Z", "2026-12-29T00:00:00Z", "2027-01-02T00:00:00Z", "2026-12-31T23:59:59.5Z")
+    answers = {USER: entries("audit_user", *times)}
+    window = {"start_time": "2026-12-30T00:00:00Z", "end_time": "2027-01-01T00:00:00Z"}
+    r = run(percepxion_audit_logs, dict(window, log_type="user"), answers)
+    assert [e["timestamp"] for e in r["audit_logs"]] == [times[3], times[0]]
+    r = run(percepxion_audit_logs, {"log_type": "user", "limit": 1}, answers)
+    assert [e["timestamp"] for e in r["audit_logs"]] == [times[2]]
+
+
+def test_user_log_says_when_it_may_be_incomplete():
+    page = entries("audit_user", *["2026-12-30T12:00:00Z"] * 500)
+    r = run(percepxion_audit_logs, {"log_type": "user"}, {USER: page})
+    assert len(r["audit_logs"]) == 100 and "10000" in r.warnings[0]
+
+
+def test_access_log():
+    r = run(percepxion_audit_logs, {"log_type": "access", "device_id": OP},
+            {"/v1/storage/file/devicelog/download": "line 1\nline 2"})
+    assert r["log_content"] == "line 1\nline 2"
+
+
+def test_a_time_it_cannot_read_is_an_error():
+    r = run(percepxion_audit_logs, {"log_type": "user", "start_time": "yesterday"})
+    assert r["failed"] and "start_time" in r["msg"] and not r.calls
+
+
+def test_access_needs_a_device():
+    assert run(percepxion_audit_logs, {"log_type": "access"})["failed"]

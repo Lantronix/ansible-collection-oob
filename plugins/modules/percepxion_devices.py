@@ -12,18 +12,20 @@ author:
   - Lantronix Product Team (@lantronix)
 description:
   - Returns a list of devices from the Percepxion platform.
-  - Scoped to C(percepxion_project_tag) when set in inventory.
+  - Limited to the project in C(percepxion_project_tag) when that is set in inventory.
 options:
   search_string:
-    description: Filter devices by name or identifier substring.
+    description:
+      - Part of a name or identifier, or a search term such as C(firmware_ver:9.8.0.0*).
+      - Terms with a space between them must all match.
     type: str
   limit:
-    description: Maximum number of devices to return.
+    description: Maximum number of devices to return. The task warns when more devices match.
     type: int
     default: 100
   project_tag:
     description:
-      - Percepxion project tag to scope all operations.
+      - Only devices of this project. The value is the C(project_tag) that Percepxion returns for a device.
       - Overrides the C(percepxion_project_tag) inventory variable when set.
     type: str
   tenant_id:
@@ -64,7 +66,7 @@ total_results:
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.connection import Connection
-from ansible_collections.lantronix.oob.plugins.module_utils.percepxion_client import PercepxionClient
+from ansible_collections.lantronix.oob.plugins.module_utils.percepxion_client import PAGE, PercepxionClient
 from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
 
 
@@ -86,23 +88,27 @@ def main():
         csrf_token=connection.get_csrf_token(),
         project_tag=module.params.get("project_tag") or connection.get_project_tag(),
         tenant_id=module.params.get("tenant_id") or connection.get_tenant_id(),
-        verify_ssl=connection.get_option("validate_certs"),
+        verify_ssl=connection.get_verify(),
+        renew=connection.renew_token,
     )
 
     try:
-        result = client.search_devices(
-            search_string=module.params.get("search_string"),
-            limit=module.params["limit"],
-            offset=0,
-        )
+        search = client.scoped_search(module.params["search_string"])
+        devices, total, limit = [], 0, module.params["limit"]
+        while len(devices) < limit:
+            size = min(PAGE, limit - len(devices))
+            result = client.search_devices(search_string=search, limit=size, offset=len(devices))
+            page = result.get("search_results") or []
+            total = result.get("total_results", 0)
+            devices.extend(page)
+            if len(page) < size:
+                break
     except AnsibleLantronixError as exc:
         module.fail_json(msg=str(exc))
 
-    module.exit_json(
-        changed=False,
-        devices=result.get("search_results", []),
-        total_results=result.get("total_results", 0),
-    )
+    if total > len(devices):
+        module.warn("{0} devices match, and this task returns {1}. Raise limit to get all of them.".format(total, len(devices)))
+    module.exit_json(changed=False, devices=devices, total_results=total)
 
 
 if __name__ == "__main__":

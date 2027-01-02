@@ -1,11 +1,8 @@
 ---
 # percepxion_projects smoke test (read-only).
 #
-# KNOWN LIMITATION: /v3/device/assign requires serial_num + device_name and is
-# an org-level import endpoint, not a sub-project reassignment endpoint. No
-# sub-project reassignment REST endpoint is available in Percepxion 6.12.
-# CRUD coverage lives in unit tests. This test verifies the module runs without
-# crashing and correctly reads device state before deciding to act.
+# Percepxion takes the project from the account, so the module can check, add to an organization or remove.
+# This test reads the device and runs the removal in check mode only.
 
 - name: Get a device_id for the smoke test
   lantronix.oob.percepxion_devices:
@@ -42,7 +39,5 @@
     fail_msg: "percepxion_projects module did not return device_id: {{ absent_result }}"
 
 # UNTESTED STATES:
-# - state=present (device assignment): /v3/device/assign requires org-level serial+name; no sub-project
-#   reassignment REST endpoint available in Percepxion 6.12. CRUD lives in unit tests.
-# - state=absent real unassign: real unassign not tested (check_mode only) to avoid losing device enrollment.
-# - device_id not in any project: module behavior when device has no project assignment is not documented.
+# - state=absent without check mode: would take the lab device out of the project.
+# - adding a device to an organization: covered by unit tests only.

@@ -4,7 +4,7 @@
 #
 # What this does (in order):
 #   1. Confirm the SLC9000 is reachable and collect current facts
-#   2. Check what devices are visible on serial ports (including unmanaged/offline)
+#   2. List the serial ports with their status and the device found on each
 #
 # Why this combo?
 #   During an outage the production network path to the target device is down.
@@ -13,7 +13,7 @@
 #
 # After confirming the OOB path:
 #   - Open an AOOB terminal session from the Percepxion web UI
-#   - Use the device name/serial from the serial_devices output to locate the device
+#   - Use the port and device names from the output to find the device
 #
 # Run:
 #   ansible-playbook -i inventory.yml playbooks/combo/incident_response_oob.yml
@@ -35,12 +35,23 @@
           firmware={{ slc_facts.slc_facts.current_firmware_version | default('unknown') }},
           uptime={{ slc_facts.slc_facts.uptime | default('unknown') }}
 
-    - name: "OOB Check | Query devices on serial ports"
-      lantronix.oob.slc_managed_devices:
-      register: serial_devices
+    - name: "OOB Check | Read the serial ports"
+      lantronix.oob.slc_device_ports:
+      register: serial_ports
 
-    - name: "OOB Check | Show devices visible on serial ports"
+    # md_name is the name of the device the SLC manages on the port. discovery_state and discovery_hostname
+    # need SLC9000 firmware 9.8.0.0 or later.
+    - name: "OOB Check | Show the ports with a device or a signal"
       ansible.builtin.debug:
-        msg: >-
-          {{ (serial_devices.managed_devices | default([])) | length }} device(s) on serial ports.
-          OOB path confirmed. Open an AOOB session from the Percepxion web UI.
+        msg: "{{ rows if rows | length > 0 else ['No port shows a device or a signal. Check the cables before you rely on this SLC.'] }}"
+      vars:
+        rows: >-
+          {%- set out = [] -%}
+          {%- for port in serial_ports.ports -%}
+          {%- set names = [port.md_name | default(''), port.discovery_hostname | default('')] | reject('in', ['', 'null']) | list -%}
+          {%- if names | length > 0 or port.cts | default(false) or port.dsr | default(false) -%}
+          {%- set _ = out.append('port ' ~ port.id ~ ' (' ~ port.name ~ '): ' ~ (names | first | default('unknown device'))
+                ~ ', ' ~ (port.discovery_state | default(port.status | default('unknown')))) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ out }}

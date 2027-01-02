@@ -19,6 +19,7 @@ DVT_TARGETS=(
     slc_firmware
     slc_managed_devices
     slc_network
+    slc_settings
     slc_system
     slc_users
     percepxion_facts
@@ -28,6 +29,7 @@ DVT_TARGETS=(
     percepxion_firmware
     percepxion_import_devices
     percepxion_jobs
+    percepxion_ports
     percepxion_projects
     percepxion_smart_groups
     percepxion_telemetry
