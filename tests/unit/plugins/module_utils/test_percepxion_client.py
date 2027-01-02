@@ -1,58 +1,76 @@
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
+from unittest.mock import patch
+
 import pytest
-from unittest.mock import patch, MagicMock
-from ansible_collections.lantronix.oob.plugins.module_utils.percepxion_client import PercepxionClient
+import requests
+
+from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
+from ansible_collections.lantronix.oob.plugins.module_utils.percepxion_client import PercepxionClient, cli_command_problem
+from ansible_collections.lantronix.oob.tests.unit.plugins.modules.percepxion_api import FakeAPI
+
+answer = FakeAPI.response
 
 
-def make_client():
-    return PercepxionClient(
-        host="api.consoleflow.com",
-        token="test-user-token",
-        csrf_token="test-csrf",
-        project_tag="test-project",
-        verify_ssl=False,
-    )
+def make_client(**kwargs):
+    return PercepxionClient(host="percepxion.example.com", token="test-token", csrf_token="test-csrf", **kwargs)
 
 
 def test_auth_headers_set():
-    client = make_client()
-    assert client.session.headers["x-mystq-token"] == "test-user-token"
-    assert client.session.headers["x-csrf-token"] == "test-csrf"
+    headers = make_client().session.headers
+    assert headers["x-mystq-token"] == "test-token" and headers["x-csrf-token"] == "test-csrf"
 
 
-def test_search_devices_injects_project_tag():
-    client = make_client()
-    mock_response = MagicMock()
-    mock_response.json.return_value = {"total_results": 1, "search_results": [{"device_id": "abc"}]}
-    mock_response.raise_for_status = MagicMock()
-    with patch.object(client.session, "post", return_value=mock_response) as mock_post:
-        result = client.search_devices()
-        call_json = mock_post.call_args[1]["json"]
-        assert call_json["project_tag"] == "test-project"
-        assert result["total_results"] == 1
-
-
-def test_search_devices_without_project_tag():
-    client = PercepxionClient(
-        host="api.consoleflow.com", token="t", csrf_token="c", verify_ssl=False
-    )
-    mock_response = MagicMock()
-    mock_response.json.return_value = {"total_results": 0, "search_results": []}
-    mock_response.raise_for_status = MagicMock()
-    with patch.object(client.session, "post", return_value=mock_response) as mock_post:
+def test_every_request_has_a_timeout_and_follows_no_redirect():
+    client = make_client(project_tag="PT-1")
+    with patch.object(client.session, "request", return_value=answer(200, {})) as request:
         client.search_devices()
-        call_json = mock_post.call_args[1]["json"]
-        assert "project_tag" not in call_json
+        client.create_content("n", "config", "data")
+        client.download_device_log("d")
+        client.set_users_enabled(["u"], False)
+    for call in request.call_args_list:
+        assert call[1]["timeout"] and call[1]["allow_redirects"] is False
+        assert "project_tag" not in str(call)
 
 
-def test_post_raises_ansible_lantronix_error_on_http_error():
-    from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
-    import requests as req
+def test_an_upload_sets_its_own_content_type():
+    client = make_client(tenant_id="org-1")
+    sent = []
+
+    def send(request, **kwargs):
+        sent.append(request)
+        return answer(200, {"id": "c-1"})
+
+    with patch.object(client.session, "send", side_effect=send):
+        assert client.create_content("n", "config", "line")["id"] == "c-1"
+    assert sent[0].headers["Content-Type"].startswith("multipart/form-data; boundary=")
+    assert sent[0].headers["x-mystq-token"] == "test-token"
+    assert b'name="tenant_id"' in sent[0].body
+
+
+@pytest.mark.parametrize("problem", [requests.ConnectionError("refused"), requests.ReadTimeout("slow"), requests.TooManyRedirects("x")])
+def test_connection_problems_become_errors_of_the_collection(problem):
     client = make_client()
-    mock_response = MagicMock()
-    mock_response.raise_for_status.side_effect = req.HTTPError(response=MagicMock(json=MagicMock(return_value={"error": "forbidden"})))
-    with patch.object(client.session, "post", return_value=mock_response):
-        with pytest.raises(AnsibleLantronixError, match="forbidden"):
-            client.search_devices()
+    with patch.object(client.session, "request", side_effect=problem):
+        for call in (client.search_devices, lambda: client.create_content("n", "config", "x"), lambda: client.download_device_log("d")):
+            with pytest.raises(AnsibleLantronixError):
+                call()
+
+
+def test_error_text():
+    client = make_client()
+    for body, text in (({"error": "forbidden"}, "forbidden"), ({"message": ["a", "b"]}, "a; b"),
+                       ({"code": "VALIDATION_ERROR", "fields": [{"field": "id", "error": "id is bad"}]}, "id is bad"),
+                       ({"code": "SOME_CODE"}, "SOME_CODE")):
+        with patch.object(client.session, "request", return_value=answer(400, body)):
+            with pytest.raises(AnsibleLantronixError, match=text):
+                client.search_devices()
+
+
+def test_cli_command_problem():
+    assert cli_command_problem('set groups edit ops custommenu "a"') is None
+    for bad in ("show version'; id; '", "show a\nset b", "show\ta"):
+        assert cli_command_problem(bad)
+    with pytest.raises(AnsibleLantronixError, match="single quote"):
+        make_client().create_cli_job(["d"], "a'b", "n")

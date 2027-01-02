@@ -144,8 +144,8 @@ options:
     default: 60
   project_tag:
     description:
-      - Percepxion project tag to scope all operations.
-      - Overrides the C(percepxion_project_tag) inventory variable when set.
+      - Not used. Percepxion takes the project from the account you sign in with.
+      - Accepted so that playbooks that set it keep working.
     type: str
   tenant_id:
     description:
@@ -254,7 +254,8 @@ def _make_client(connection, module):
         csrf_token=connection.get_csrf_token(),
         project_tag=module.params.get("project_tag") or connection.get_project_tag(),
         tenant_id=module.params.get("tenant_id") or connection.get_tenant_id(),
-        verify_ssl=connection.get_option("validate_certs"),
+        verify_ssl=connection.get_verify(),
+        renew=connection.renew_token,
         timeout=module.params["request_timeout"],
     )
 
@@ -287,17 +288,17 @@ class JobRunner(object):
         outcome = {}
         deadline = self.clock() + self.job_timeout
         finished_at = {}
-        errors = 0
+        errors = {}
         while pending:
             for job_group_id in list(pending):
                 command, devices = pending[job_group_id]
                 try:
                     found = self.client.search_cli_results(job_group_id, sorted(devices))
                     states = self.client.search_job_states(job_group_id) if len(found) < len(devices) else {}
-                    errors = 0
+                    errors[job_group_id] = 0
                 except AnsibleLantronixError as exc:
-                    errors += 1
-                    if errors >= MAX_POLL_ERRORS:
+                    errors[job_group_id] = errors.get(job_group_id, 0) + 1
+                    if errors[job_group_id] >= MAX_POLL_ERRORS:
                         raise
                     self.warnings.append("retrying result check after error: {0}".format(exc))
                     continue
@@ -363,15 +364,20 @@ def _read_state(runner, device_ids, need_rights, need_ports, known=None):
             texts[command] = sg.clean_output(result.get("results"))
         if device_id in timed_out or device_id in failed:
             continue
+        try:
+            groups = sg.parse_show_groups(texts["show groups"])
+        except ValueError as exc:
+            failed[device_id] = str(exc)
+            continue
         all_tokens = None
         if need_ports:
             all_tokens = sg.all_ports(sg.parse_port_count(texts["show deviceport names"]),
                                       sg.parse_usb_count(texts["show sysconfig"]))
         if known and device_id in known:
-            state[device_id] = dict(known[device_id], groups=sg.parse_show_groups(texts["show groups"]))
+            state[device_id] = dict(known[device_id], groups=groups)
             continue
         state[device_id] = {
-            "groups": sg.parse_show_groups(texts["show groups"]),
+            "groups": groups,
             "supported": sg.parse_supported_rights(texts["show ldap"]) if need_rights else set(),
             "all_ports": all_tokens,
         }
@@ -431,11 +437,15 @@ def main():
     if not device_ids:
         module.fail_json(msg="device_ids must contain at least one device")
     for group in params["groups"]:
-        problem = sg.validate_name(group["name"])
+        problem = sg.validate_group(group)
         if problem:
             module.fail_json(msg=problem)
     if params["job_timeout"] < 1 or params["poll_interval"] < 1 or params["request_timeout"] < 1:
         module.fail_json(msg="job_timeout, poll_interval and request_timeout must be positive")
+
+    problem = sg.validate_name(params["revoked_prefix"] + "x")
+    if problem:
+        module.fail_json(msg="revoked_prefix: {0}".format(problem))
 
     present = params["state"] == "present"
     need_rights = present and any(g.get("rights") is not None for g in params["groups"])

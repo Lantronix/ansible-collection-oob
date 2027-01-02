@@ -5,17 +5,33 @@
     limit: "{{ oob_fleet_inventory_limit }}"
   register: oob_fleet_inventory_result
 
-- name: Write dynamic inventory file
+# Ansible templates the values of an inventory file. A device name or ID with other characters
+# could carry a template, so such a device is left out.
+- name: Select the devices with a plain name, ID and address
+  ansible.builtin.set_fact:
+    oob_fleet_inventory_hosts: >-
+      {%- set hosts = {} -%}
+      {%- for device in oob_fleet_inventory_result.devices -%}
+      {%- set address = (device.attributes | default({}, true)).ipaddress | default('', true) -%}
+      {%- if device.device_name | default('', true) is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+             and device.device_id | default('', true) is match('^[A-Za-z0-9]+$')
+             and address is match('^[0-9A-Fa-f.:]*$') -%}
+      {%- set _ = hosts.update({device.device_name: {'percepxion_device_id': device.device_id}
+             | combine({'ansible_host': address} if address | length > 0 else {})}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ hosts }}
+
+- name: Report the devices that were left out
+  ansible.builtin.debug:
+    msg: >-
+      {{ oob_fleet_inventory_result.devices | length - oob_fleet_inventory_hosts | length }} device(s) are not in the
+      inventory, because their name or address has characters an inventory file can't hold safely or their name
+      is used twice.
+  when: oob_fleet_inventory_result.devices | length > oob_fleet_inventory_hosts | length
+
+- name: Write the inventory file
   ansible.builtin.copy:
     dest: "{{ oob_fleet_inventory_output_path }}"
-    mode: "0644"
-    content: |
-      all:
-        children:
-          oob_devices:
-            hosts:
-      {% for device in oob_fleet_inventory_result.devices %}
-              {{ device.device_name }}:
-                ansible_host: "{{ device.ip_address | default('') }}"
-                percepxion_device_id: "{{ device.device_id }}"
-      {% endfor %}
+    mode: "0600"
+    content: "{{ {'all': {'children': {'oob_devices': {'hosts': oob_fleet_inventory_hosts}}}} | to_nice_yaml(indent=2) }}"

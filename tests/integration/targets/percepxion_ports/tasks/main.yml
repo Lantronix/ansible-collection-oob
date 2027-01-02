@@ -1,0 +1,25 @@
+---
+# Read-only: list the ports of the fleet, then the ones that wait for a review.
+
+- name: List all ports
+  lantronix.oob.percepxion_ports:
+  register: all_ports
+  delegate_to: percepxion-primary
+
+- name: Verify that the ports are returned once each
+  ansible.builtin.assert:
+    that:
+      - all_ports.changed is false
+      - all_ports.ports | length == all_ports.ports_searched
+
+- name: List the held ports
+  lantronix.oob.percepxion_ports:
+    held_only: true
+  register: held
+  delegate_to: percepxion-primary
+
+- name: Verify that only held ports are returned
+  ansible.builtin.assert:
+    that:
+      - held.changed is false
+      - held.ports | rejectattr('state', 'in', ['Quarantine', 'Error']) | list | length == 0

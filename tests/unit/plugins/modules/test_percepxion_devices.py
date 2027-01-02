@@ -1,58 +1,54 @@
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
-from unittest.mock import patch, MagicMock
-from ansible_collections.lantronix.oob.plugins.modules import percepxion_devices
+from ansible_collections.lantronix.oob.plugins.modules import percepxion_devices, percepxion_facts
+from ansible_collections.lantronix.oob.tests.unit.plugins.modules.percepxion_api import OP, run
 
-MOCK_SEARCH = {
-    "total_results": 2,
-    "search_results": [
-        {"device_id": "dev-001", "device_name": "slc9k-01", "status": "online"},
-        {"device_id": "dev-002", "device_name": "slc9k-02", "status": "offline"},
-    ],
-}
+SEARCH = "/v3/device/search"
 
 
-def run_module(params):
-    with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_devices.AnsibleModule") as mock_mod:
-        with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_devices.Connection") as mock_conn_cls:
-            with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_devices.PercepxionClient") as mock_cls:
-                instance = MagicMock()
-                instance.search_devices.return_value = MOCK_SEARCH
-                mock_cls.return_value = instance
-
-                mock_conn = MagicMock()
-                mock_conn.get_token.return_value = "test-token"
-                mock_conn.get_csrf_token.return_value = "test-csrf"
-                _conn_opts = {"host": "api.consoleflow.com", "validate_certs": False}
-                mock_conn.get_option.side_effect = _conn_opts.get
-                mock_conn_cls.return_value = mock_conn
-
-                m = MagicMock()
-                m.params = params
-                m.check_mode = False
-                m._socket_path = "/tmp/fake-socket"
-                mock_mod.return_value = m
-
-                percepxion_devices.main()
-                return m, instance, mock_cls
+def test_returns_devices_without_a_warning_when_all_fit():
+    r = run(percepxion_devices, {"search_string": "slc"}, {SEARCH: {"total_results": 1, "search_results": [{"device_id": OP}]}})
+    assert r["devices"] == [{"device_id": OP}] and r["total_results"] == 1 and not r.warnings
+    assert r.sent(SEARCH) == [{"search_string": "slc", "limit": 100, "offset": 0}]
 
 
-def test_list_returns_all_devices():
-    m, _client, mock_cls = run_module({"search_string": None, "limit": 100})
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    assert len(kwargs["devices"]) == 2
-    assert kwargs["total_results"] == 2
+def test_warns_when_more_devices_match():
+    r = run(percepxion_devices, {"limit": 1}, {SEARCH: {"total_results": 42, "search_results": [{"device_id": OP}]}})
+    assert "42 devices match" in r.warnings[0]
 
 
-def test_search_string_passed_to_client():
-    m, client, mock_cls = run_module({"search_string": "slc9k-01", "limit": 10})
-    client.search_devices.assert_called_with(search_string="slc9k-01", limit=10, offset=0)
+def test_reads_several_pages():
+    r = run(percepxion_devices, {"limit": 1200}, {SEARCH: {"total_results": 1200, "search_results": [{"device_id": OP}] * 500}})
+    assert [(b["offset"], b["limit"]) for b in r.sent(SEARCH)][:3] == [(0, 500), (500, 500), (1000, 200)]
 
 
-def test_percepxion_devices_passes_validate_certs_to_client():
-    m, _instance, mock_cls = run_module({"search_string": None, "limit": 100})
-    call_kwargs = mock_cls.call_args[1]
-    assert "verify_ssl" in call_kwargs
-    assert call_kwargs["verify_ssl"] is False
+def test_project_tag_becomes_a_search_term():
+    answers = {SEARCH: {"total_results": 7, "search_results": []}}
+    r = run(percepxion_devices, {"search_string": "slc", "project_tag": "PT-1"}, answers)
+    assert r.sent(SEARCH)[0]["search_string"] == "project_tag:PT-1 slc"
+    r = run(percepxion_facts, {}, answers, project_tag="PT-2")
+    assert r.sent(SEARCH)[0]["search_string"] == "project_tag:PT-2"
+    assert r["percepxion_facts"] == {"total_devices": 7}
+
+
+def test_a_redirect_is_an_error():
+    assert "redirected" in run(percepxion_facts, {}, {SEARCH: (302, "")})["msg"]
+
+
+def test_an_answer_that_is_not_json_is_an_error():
+    assert "JSON" in run(percepxion_facts, {}, {SEARCH: "<html>"})["msg"]
+
+
+def test_an_ended_session_is_renewed_once():
+    ended = (401, {"status": 401, "message": ["Invalid token"]})
+    r = run(percepxion_facts, {}, {SEARCH: [ended, {"total_results": 3}]})
+    assert r["percepxion_facts"] == {"total_devices": 3}
+    r = run(percepxion_facts, {}, {SEARCH: ended})
+    assert r["failed"] and r["msg"] == "Invalid token" and len(r.calls) == 2
+
+
+def test_a_project_admin_is_told_to_name_the_organization():
+    refused = {SEARCH: (400, {"message": ["Invalid access to tenant."]})}
+    assert "percepxion_tenant_id" in run(percepxion_facts, {}, refused)["msg"]
+    assert run(percepxion_facts, {}, refused, tenant_id="org-1")["msg"] == "Invalid access to tenant."

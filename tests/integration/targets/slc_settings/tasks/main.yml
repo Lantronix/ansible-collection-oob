@@ -1,0 +1,33 @@
+---
+# Read-only: read two groups, and check what would change.
+
+- name: Read the SSH and syslog settings
+  lantronix.oob.slc_settings:
+    groups: [servssh, servlog]
+  register: current
+  delegate_to: slc9000
+
+- name: Verify that both groups come back with their fields
+  ansible.builtin.assert:
+    that:
+      - current.changed is false
+      - current.settings.servssh | length > 0
+      - current.settings.servlog | length > 0
+
+- name: Check a setting that doesn't exist
+  lantronix.oob.slc_settings:
+    settings:
+      servssh:
+        no_such_setting: true
+  check_mode: true
+  register: unknown
+  failed_when: unknown is not failed
+  delegate_to: slc9000
+
+- name: Verify that the error names the setting
+  ansible.builtin.assert:
+    that:
+      - "'no_such_setting' in unknown.msg"
+
+# UNTESTED STATES:
+# - saving settings and secrets: covered by unit tests only.

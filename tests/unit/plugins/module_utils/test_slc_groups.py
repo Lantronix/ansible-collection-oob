@@ -1,6 +1,8 @@
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
+import pytest
+
 from ansible_collections.lantronix.oob.plugins.module_utils import slc_groups as sg
 
 # Output as returned by Percepxion: line breaks escaped as backslash-n.
@@ -150,3 +152,22 @@ def test_command_failed():
     assert sg.command_failed("Group settings successfully updated.\\n", "No Error") is None
     assert "not permitted" in sg.command_failed("No CLI results", "command (x) is not permitted")
     assert "already exists" in sg.command_failed("Invalid group: 'x' (group already exists).", "No Error")
+
+
+@pytest.mark.parametrize("text", ["", "  \n", "Insufficient rights", "___Current Groups Settings___"])
+def test_an_answer_without_a_group_list_is_not_an_empty_list(text):
+    with pytest.raises(ValueError):
+        sg.parse_show_groups(text)
+
+
+@pytest.mark.parametrize("values", [
+    {"custom_menu": "m permissions fa"}, {"escape_sequence": 'a"b'}, {"data_ports": "1 2"}, {"dialback_number": "1\n2"},
+    {"rights": ["rs", "fa dialbacknumber 5"]}, {"rights": ["-fa"]}, {"name": "a'b"},
+])
+def test_a_value_is_one_word_on_the_command_line(values):
+    assert sg.validate_group(dict({"name": "ops"}, **values))
+
+
+def test_usual_values_are_fine():
+    assert sg.validate_group({"name": "ops-1", "rights": ["rs", "dp"], "data_ports": "1-4,6,U1", "listen_ports": "ALL",
+                              "escape_sequence": "\\x1bA", "custom_menu": "", "allow_dialback": False}) is None

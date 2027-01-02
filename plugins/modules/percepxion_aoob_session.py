@@ -49,8 +49,8 @@ options:
     choices: [present, absent]
   project_tag:
     description:
-      - Percepxion project tag to scope all operations.
-      - Overrides the C(percepxion_project_tag) inventory variable when set.
+      - Not used. Percepxion takes the project from the account you sign in with.
+      - Accepted so that playbooks that set it keep working.
     type: str
   tenant_id:
     description:
@@ -92,7 +92,8 @@ def _make_client(connection, module):
         csrf_token=connection.get_csrf_token(),
         project_tag=module.params.get("project_tag") or connection.get_project_tag(),
         tenant_id=module.params.get("tenant_id") or connection.get_tenant_id(),
-        verify_ssl=connection.get_option("validate_certs"),
+        verify_ssl=connection.get_verify(),
+        renew=connection.renew_token,
     )
 
 

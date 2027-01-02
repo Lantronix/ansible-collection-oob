@@ -6,24 +6,32 @@ __metaclass__ = type
 DOCUMENTATION = r"""
 ---
 module: percepxion_projects
-short_description: Assign or unassign a device from a Percepxion project
+short_description: Keep a device in your Percepxion project, or remove it
 version_added: "1.0.0"
 author:
   - Lantronix Product Team (@lantronix)
 description:
-  - Assigns a device to a named project or removes it from its current project.
-  - Fetches the device's current project assignment before acting; only calls
-    assign or unassign when the state differs from the current assignment.
+  - Checks that a device is in the project you name, adds it to an organization of that
+    project, or removes it from the project.
+  - Percepxion takes the project from the account you sign in with, so this module can't
+    move a device to another project. To bring a new device into your project, use
+    M(lantronix.oob.percepxion_import_devices).
 options:
   device_id:
     description: Percepxion device ID to manage.
     type: str
     required: true
   project_tag:
-    description: Project tag to assign the device to. Required when C(state=present).
+    description:
+      - The C(project_tag) that Percepxion returns for a device of the project. Required when C(state=present).
+      - The task fails when the device is in another project, and changes nothing.
     type: str
   state:
-    description: Whether the device should be assigned to C(project_tag).
+    description:
+      - C(present) ensures that the device is in the project and, when O(tenant_id) is set and the
+        device has no organization yet, adds it to that organization.
+      - C(absent) removes the device from its organization and from the project. Percepxion then forgets its settings,
+        such as the telemetry turned on for it.
     type: str
     default: present
     choices: [present, absent]
@@ -35,15 +43,16 @@ options:
 """
 
 EXAMPLES = r"""
-- name: Assign device to a project
+- name: Ensure that a device of your project is in an organization
   lantronix.oob.percepxion_projects:
-    device_id: dev-001
-    project_tag: dc1-project
+    device_id: 00204A0000000000000000000000EXMP
+    project_tag: MYSTQ_PT_00000000-0000-0000-0000-000000000000
+    tenant_id: 11111111-1111-1111-1111-111111111111
     state: present
 
-- name: Remove device from its current project
+- name: Remove a device from your project
   lantronix.oob.percepxion_projects:
-    device_id: dev-001
+    device_id: 00204A0000000000000000000000EXMP
     state: absent
 """
 
@@ -53,14 +62,14 @@ device_id:
   returned: always
   type: str
 project_tag:
-  description: The project tag after the operation.
-  returned: always
+  description: The project of the device before the task ran.
+  returned: when the device was found
   type: str
 """
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.connection import Connection
-from ansible_collections.lantronix.oob.plugins.module_utils.percepxion_client import PercepxionClient
+from ansible_collections.lantronix.oob.plugins.module_utils.percepxion_client import PercepxionClient, organization_warning
 from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
 
 
@@ -71,7 +80,8 @@ def _make_client(connection, module):
         csrf_token=connection.get_csrf_token(),
         project_tag=module.params.get("project_tag") or connection.get_project_tag(),
         tenant_id=module.params.get("tenant_id") or connection.get_tenant_id(),
-        verify_ssl=connection.get_option("validate_certs"),
+        verify_ssl=connection.get_verify(),
+        renew=connection.renew_token,
     )
 
 
@@ -91,34 +101,43 @@ def main():
     client = _make_client(connection, module)
 
     device_id = module.params["device_id"]
-    desired_tag = module.params.get("project_tag")
-    state = module.params["state"]
+    wanted = module.params["project_tag"]
+    present = module.params["state"] == "present"
+    changed = False
 
     try:
         device = client.get_device(device_id)
+        if not device and client.tenant_id:
+            device = client.get_device(device_id, in_tenant=False)
+        if not device:
+            text = "Your Percepxion account sees no device with the ID {0}.".format(device_id)
+            if present:
+                module.fail_json(msg=text + " To add a new device, use percepxion_import_devices.")
+            module.warn(text + " It may be gone already, or the ID may be wrong.")
+            module.exit_json(changed=False, device_id=device_id)
+            return
+
+        current = device.get("project_tag")
+        if wanted and current != wanted:
+            module.fail_json(msg="Device {0} is in project {1}, not in {2}. Nothing was changed.".format(
+                device_id, current or "(none)", wanted))
+        if present:
+            changed = bool(client.tenant_id) and not device.get("tenant")
+            if changed and not module.check_mode:
+                client.import_device(device["device_id"], device["serial_num"], device["device_name"],
+                                     device.get("device_description"))
+                warning = organization_warning(dict(device, tenant=[client.tenant_id]))
+                if warning:
+                    module.warn(warning)
+        else:
+            changed = True
+            if not module.check_mode:
+                client.remove_from_project(device)
     except AnsibleLantronixError as exc:
         module.fail_json(msg=str(exc))
+        return
 
-    current_tag = device.get("project_tag")
-    changed = False
-
-    if state == "present" and current_tag != desired_tag:
-        changed = True
-        if not module.check_mode:
-            try:
-                client.assign_device(device_id, project_tag=desired_tag)
-            except AnsibleLantronixError as exc:
-                module.fail_json(msg=str(exc))
-
-    elif state == "absent" and current_tag:
-        changed = True
-        if not module.check_mode:
-            try:
-                client.unassign_device(device_id)
-            except AnsibleLantronixError as exc:
-                module.fail_json(msg=str(exc))
-
-    module.exit_json(changed=changed, device_id=device_id, project_tag=desired_tag or current_tag)
+    module.exit_json(changed=changed, device_id=device_id, project_tag=current)
 
 
 if __name__ == "__main__":

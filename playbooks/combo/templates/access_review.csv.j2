@@ -1,0 +1,8 @@
+{# A cell that starts with = + - or @ would run as a formula in a spreadsheet, so it gets a quote in front. #}
+{% macro row(cells) -%}
+{% for cell in cells %}"{{ cell | default('', true) | string | regex_replace('^([=+@\\t\\r-])', "'\\1") | replace('"', '""') }}"{{ ',' if not loop.last }}{% endfor %}
+{%- endmacro %}
+{{ row(columns) }}
+{% for cells in rows %}
+{{ row(cells) }}
+{% endfor %}

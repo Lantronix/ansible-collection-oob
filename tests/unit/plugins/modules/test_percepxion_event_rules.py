@@ -1,119 +1,79 @@
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
-from unittest.mock import patch, MagicMock
 from ansible_collections.lantronix.oob.plugins.modules import percepxion_event_rules
+from ansible_collections.lantronix.oob.tests.unit.plugins.modules.percepxion_api import OP, run
 
-RULE = {"id": "r-001", "name": "dp-1_disconnected", "enable": True}
-
-
-def run_module(params, check_mode=False, search_returns=None):
-    with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_event_rules.AnsibleModule") as mock_mod:
-        with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_event_rules.Connection") as mock_conn_cls:
-            with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_event_rules.PercepxionClient") as mock_cls:
-                instance = MagicMock()
-                if search_returns is not None:
-                    instance.search_event_rules.side_effect = search_returns
-                else:
-                    instance.search_event_rules.return_value = {"rules": []}
-                instance.create_event_rule.return_value = {"status": "success"}
-                instance.update_event_rule.return_value = {}
-                instance.delete_event_rule.return_value = {}
-                instance.create_rule_action.return_value = {}
-                mock_cls.return_value = instance
-
-                mock_conn = MagicMock()
-                mock_conn.get_token.return_value = "t"
-                mock_conn.get_csrf_token.return_value = "c"
-                _opts = {"host": "api.consoleflow.com", "validate_certs": False}
-                mock_conn.get_option.side_effect = _opts.get
-                mock_conn_cls.return_value = mock_conn
-
-                m = MagicMock()
-                m.params = params
-                m.check_mode = check_mode
-                m._socket_path = "/tmp/fake-socket"
-                m.exit_json.side_effect = SystemExit
-                m.fail_json.side_effect = SystemExit
-                mock_mod.return_value = m
-
-                try:
-                    percepxion_event_rules.main()
-                except SystemExit:
-                    pass
-                return m, instance
+SEARCH = "/v1/event/rule/search"
+CREATE = "/v1/event/rule/create"
+UPDATE = "/v1/event/rule/update"
+CONDITION = {"attr_full_name": "Port 1 Status", "attr_path": "/dgm/telemetry/port:1/status", "operator": "changed_any", "next_logical": ""}
+ACTION = {"action_type": "email", "action": "netops@example.com", "enable": True, "reminder_interval": 60}
+RULE = {"id": "7", "name": "port-1", "enable": True, "conditions": [dict(CONDITION, next_logical="null")], "device_ids": [OP]}
+ANSWERS = {SEARCH: {"total_results": 1, "rules": [RULE]}, "/v1/event/action/get": {"details": [ACTION]}}
+NEW = {"name": "new", "conditions": [CONDITION], "device_id": [OP]}
 
 
-def _params(**over):
-    base = {"name": "dp-1_disconnected", "state": "present", "enable": True,
-            "conditions": [{"attr_path": "/x", "operator": "changed_with_val"}],
-            "device_id": ["dev-1"], "smart_group_id": None, "device_search": None,
-            "app_code": None, "actions": None, "project_tag": None, "tenant_id": None}
-    base.update(over)
-    return base
+def test_create_with_action():
+    answers = {SEARCH: [{"rules": []}, {"rules": [dict(RULE, name="new")]}]}
+    r = run(percepxion_event_rules, dict(NEW, actions=[ACTION]), answers)
+    assert r["changed"] is True and r["rule_id"] == "7"
+    assert r.sent(CREATE)[0]["device_id"] == [OP]
+    assert r.sent("/v1/event/action/create") == [{"rule_name": "new", "name": "new", "details": [ACTION]}]
 
 
-def test_create_when_missing():
-    # first search (find) empty, second search (post-create id lookup) has the rule
-    m, client = run_module(_params(), search_returns=[{"rules": []}, {"rules": [RULE]}])
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.create_event_rule.assert_called_once()
-    assert kwargs.get("rule_id") == "r-001"
+def test_create_needs_conditions_and_a_target():
+    r = run(percepxion_event_rules, {"name": "new", "device_id": [OP]}, ANSWERS)
+    assert r["failed"] and "conditions" in r["msg"]
+    r = run(percepxion_event_rules, {"name": "new", "conditions": [CONDITION]}, ANSWERS, check_mode=True)
+    assert r["failed"] and "device_search" in r["msg"] and not r.writes
 
 
-def test_create_with_actions():
-    m, client = run_module(
-        _params(actions=[{"action_type": "email", "action": "a@b.com", "enable": True, "reminder_interval": 0}]),
-        search_returns=[{"rules": []}, {"rules": [RULE]}],
-    )
-    assert m.exit_json.call_args[1]["changed"] is True
-    client.create_rule_action.assert_called_once()
+def test_same_rule():
+    r = run(percepxion_event_rules, {"name": "port-1", "conditions": [CONDITION], "actions": [ACTION], "device_id": [OP]}, ANSWERS)
+    assert r["changed"] is False and not r.writes and not r.warnings
 
 
-def test_no_change_when_enable_matches():
-    m, client = run_module(_params(enable=True), search_returns=[{"rules": [RULE]}])
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    client.create_event_rule.assert_not_called()
-    client.update_event_rule.assert_not_called()
+def test_other_conditions_and_actions_warn():
+    r = run(percepxion_event_rules, {"name": "port-1", "conditions": [dict(CONDITION, operator="changed_with_val")],
+                                     "actions": [dict(ACTION, action="other@example.com")]}, ANSWERS)
+    assert r["changed"] is False and not r.writes
+    assert "conditions and actions" in r.warnings[0]
 
 
-def test_update_when_enable_differs():
-    m, client = run_module(_params(enable=False), search_returns=[{"rules": [RULE]}])
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.update_event_rule.assert_called_once()
+def test_an_existing_rule_without_actions_gets_them():
+    none = (400, {"message": "Failed to get action for rule 'port-1'"})
+    r = run(percepxion_event_rules, {"name": "port-1", "actions": [ACTION]}, dict(ANSWERS, **{"/v1/event/action/get": none}))
+    assert r["changed"] is True and not r.warnings
+    assert r.writes == [("POST", "/v1/event/action/create")]
 
 
-def test_delete_when_exists():
-    m, client = run_module(_params(state="absent"), search_returns=[{"rules": [RULE]}])
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.delete_event_rule.assert_called_once_with("dp-1_disconnected")
+def test_reminder_interval():
+    for value in (0, 10001, "soon"):
+        r = run(percepxion_event_rules, dict(NEW, actions=[dict(ACTION, reminder_interval=value)]), {SEARCH: {"rules": []}})
+        assert r["failed"] and "reminder_interval" in r["msg"] and not r.calls
+    short = dict((k, v) for k, v in ACTION.items() if k != "reminder_interval")
+    r = run(percepxion_event_rules, dict(NEW, actions=[short]), {SEARCH: {"rules": []}})
+    assert r.sent("/v1/event/action/create")[0]["details"][0]["reminder_interval"] == 10
 
 
-def test_delete_absent_when_missing_is_noop():
-    m, client = run_module(_params(state="absent"), search_returns=[{"rules": []}])
-    assert m.exit_json.call_args[1]["changed"] is False
-    client.delete_event_rule.assert_not_called()
+def test_disable():
+    r = run(percepxion_event_rules, {"name": "port-1", "enable": False}, ANSWERS)
+    assert r["changed"] is True and r.sent(UPDATE) == [{"id": "7", "name": "port-1", "enable": False}]
 
 
-def test_query_returns_rules():
-    m, client = run_module(_params(state="query"), search_returns=[{"rules": [RULE]}])
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    assert kwargs["rules"] == [RULE]
+def test_absent():
+    r = run(percepxion_event_rules, {"name": "port-1", "state": "absent"}, ANSWERS)
+    assert r["changed"] is True and r.sent("/v1/event/rule/delete") == [{"name": "port-1"}]
+    assert run(percepxion_event_rules, {"name": "gone", "state": "absent"}, ANSWERS)["changed"] is False
 
 
-def test_check_mode_blocks_create():
-    m, client = run_module(_params(), check_mode=True, search_returns=[{"rules": []}])
-    assert m.exit_json.call_args[1]["changed"] is True
-    client.create_event_rule.assert_not_called()
+def test_query_reads_every_page():
+    page = {"rules": [dict(RULE, id=str(n)) for n in range(500)]}
+    r = run(percepxion_event_rules, {"name": "x", "state": "query"}, {SEARCH: [page, {"rules": [RULE]}]})
+    assert len(r["rules"]) == 501
 
 
-def test_create_without_conditions_fails():
-    try:
-        run_module(_params(conditions=None), search_returns=[{"rules": []}])
-    except SystemExit:
-        pass
+def test_check_mode():
+    r = run(percepxion_event_rules, NEW, ANSWERS, check_mode=True)
+    assert r["changed"] is True and not r.writes

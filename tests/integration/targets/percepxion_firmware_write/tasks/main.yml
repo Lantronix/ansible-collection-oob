@@ -1,13 +1,12 @@
 ---
 # percepxion_firmware: state=check compliance report tested here.
 # state=update is excluded from live CI (non-idempotent, 10+ min runtime, device disruption risk).
-# check_mode exercises the change path without triggering a real update.
 # A temp smart group is created for the duration of this test and removed in the always block.
 
 - name: percepxion_firmware | setup | create temp smart group
   lantronix.oob.percepxion_smart_groups:
     name: "ansible-test-firmware-sg"
-    query_string: "product_family=SLC"
+    query_string: "model:slc9*"
     tenant_id: "{{ percepxion_tenant_id }}"
     state: present
   register: setup_sg
@@ -20,26 +19,10 @@
 - name: percepxion_firmware | run tests
   block:
 
-    - name: percepxion_firmware | check_mode | trigger update (no actual update)
-      lantronix.oob.percepxion_firmware:
-        smart_group_id: "{{ firmware_test_group_id }}"
-        firmware_version: "9.7.0.0R11"
-        state: update
-      check_mode: true
-      register: result_check
-      delegate_to: percepxion-write
-
-    - name: percepxion_firmware | check_mode | verify changed=true
-      ansible.builtin.assert:
-        that:
-          - result_check.changed == true
-        success_msg: "percepxion_firmware | check_mode | correct: changed=true in check_mode"
-        fail_msg: "percepxion_firmware | check_mode | FAIL"
-
     - name: percepxion_firmware | check | compliance report on write project
       lantronix.oob.percepxion_firmware:
         smart_group_id: "{{ firmware_test_group_id }}"
-        firmware_version: "9.7.0.0R11"
+        firmware_version: "9.8.0.0R19"
         state: check
       register: result_compliance
       delegate_to: percepxion-write
@@ -64,5 +47,4 @@
 
 # UNTESTED STATES:
 # - state=update real trigger: excluded from CI (non-idempotent, 10+ min runtime, device disruption risk).
-# - compliance check with all-compliant devices: new smart group has no firmware job logs (empty result assumed).
-# - firmware version string format validation: module accepts any string; invalid versions not verified.
+#   Unit tests cover its requests and guards.

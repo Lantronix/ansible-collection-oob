@@ -1,5 +1,8 @@
 name: Unit Tests
 on: [push, pull_request]
+permissions:
+  contents: read
+
 jobs:
   units:
     runs-on: ubuntu-latest

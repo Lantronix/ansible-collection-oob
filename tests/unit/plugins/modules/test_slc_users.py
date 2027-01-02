@@ -1,84 +1,51 @@
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
-from unittest.mock import patch, MagicMock
 from ansible_collections.lantronix.oob.plugins.modules import slc_users
+from ansible_collections.lantronix.oob.tests.unit.plugins.modules.slc_api import run, writes_of
 
-SYSADMIN_ATTRS = {
-    "uid": "0",
-    "username": "sysadmin",
-    "group": "Administrators",
-    "permissions": "ad,nt,sv",
-    "data_ports": "1-32",
-    "listen_ports": "1-32",
-    "clear_ports": "1-32",
-    "power_outlets": "1-8",
-    "escape_seq": "\\x1bA",
-    "break_seq": "\\x1bB",
-    "allow_dialback": "n",
-    "dialback_number": "",
-    "status": "Active",
+SYSADMIN = {"uid": "0", "username": "sysadmin", "group": "Administrators", "permissions": "ad,nt,sv", "status": "Active"}
+CONFIG = "\n".join([
+    "set network host slc",
+    "set localusers edit sysadmin group 'admin' dataports 1-16 listenports 1-16 clearports 1-16 escapeseq \\x1bA",
+    "set localusers password sysadmin enc $6$hash",
+    "set localusers add jdoe group 'Power Users' permissions dp,pc dataports 1 listenports 2 clearports 3 escapeseq it's custommenu x",
+    "set localusers state enable",
+])
+ANSWERS = {
+    "GET /users/sysadmin": SYSADMIN,
+    "PATCH /users/sysadmin": {"status": 200, "code": "SUCCESS"},
+    "GET /config/commands": {"commands": CONFIG},
 }
 
 
-def run_module(params, check_mode=False, get_sysadmin_side_effect=None):
-    with patch("ansible_collections.lantronix.oob.plugins.modules.slc_users.AnsibleModule") as mock_mod:
-        with patch("ansible_collections.lantronix.oob.plugins.modules.slc_users.Connection") as mock_conn_cls:
-            with patch("ansible_collections.lantronix.oob.plugins.modules.slc_users.SLC9Client") as mock_cls:
-                instance = MagicMock()
-                if get_sysadmin_side_effect is not None:
-                    instance.get_sysadmin.side_effect = get_sysadmin_side_effect
-                else:
-                    instance.get_sysadmin.return_value = SYSADMIN_ATTRS
-                instance.set_sysadmin_password.return_value = {}
-                mock_cls.return_value = instance
-
-                mock_conn = MagicMock()
-                mock_conn.get_token.return_value = "test-token"
-                _conn_opts = {"host": "192.0.2.1", "validate_certs": False}
-                mock_conn.get_option.side_effect = _conn_opts.get
-                mock_conn_cls.return_value = mock_conn
-
-                m = MagicMock()
-                m.params = params
-                m.check_mode = check_mode
-                m._socket_path = "/tmp/fake-socket"
-                mock_mod.return_value = m
-
-                slc_users.main()
-                return m, instance, mock_cls
+def test_read_only():
+    r = run(slc_users, {}, ANSWERS)
+    assert r["changed"] is False and r["sysadmin"] == SYSADMIN and not writes_of(r)
+    assert "local_users" not in r
 
 
-def test_read_only_no_change():
-    m, client, _mock_cls = run_module({"new_password": None})
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    assert kwargs["sysadmin"]["username"] == "sysadmin"
-    client.set_sysadmin_password.assert_not_called()
+def test_password_change():
+    r = run(slc_users, {"new_password": "NewPass123!"}, ANSWERS)
+    assert r["changed"] is True
+    assert writes_of(r) == [("PATCH", "/users/sysadmin", {"new_password": "NewPass123!"})]
 
 
-def test_password_change_reports_changed():
-    m, client, _mock_cls = run_module({"new_password": "NewPass123!"})
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.set_sysadmin_password.assert_called_once_with("NewPass123!")
+def test_check_mode():
+    r = run(slc_users, {"new_password": "NewPass123!"}, ANSWERS, check_mode=True)
+    assert r["changed"] is True and not writes_of(r)
 
 
-def test_check_mode_does_not_call_patch():
-    m, client, _mock_cls = run_module({"new_password": "NewPass123!"}, check_mode=True)
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.set_sysadmin_password.assert_not_called()
+def test_refused_password():
+    refused = {"status": 400, "message": ["too short"]}
+    r = run(slc_users, {"new_password": "x"}, dict(ANSWERS, **{"PATCH /users/sysadmin": refused}))
+    assert r["failed"] and "too short" in r["msg"]
 
 
-def test_returns_sysadmin_dict():
-    m, _client, _mock_cls = run_module({"new_password": None})
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["sysadmin"] == SYSADMIN_ATTRS
-
-
-def test_passes_verify_ssl_to_client():
-    _m, _instance, mock_cls = run_module({"new_password": None})
-    call_kwargs = mock_cls.call_args[1]
-    assert "verify_ssl" in call_kwargs
-    assert call_kwargs["verify_ssl"] is False
+def test_local_users_without_hashes():
+    r = run(slc_users, {"gather_local_users": True}, ANSWERS)
+    assert r["changed"] is False and "$6$" not in str(r)
+    assert r["local_users"] == [
+        {"username": "sysadmin", "group": "admin", "permissions": "", "dataports": "1-16", "listenports": "1-16", "clearports": "1-16"},
+        {"username": "jdoe", "group": "Power Users", "permissions": "dp,pc", "dataports": "1", "listenports": "2", "clearports": "3"},
+    ]

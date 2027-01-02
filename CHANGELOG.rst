@@ -4,6 +4,181 @@ Changelog
 
 .. contents:: Topics
 
+v1.9.0
+======
+
+Release Summary
+---------------
+
+A full check against SLC9000 firmware 9.8.0.0R19 and Percepxion 6.14, with a
+security review. Several modules, roles and playbooks reported success without
+doing what they said. Upgrade before you use ``slc_system``,
+``percepxion_import_devices``, ``percepxion_firmware``, ``percepxion_jobs`` or
+``lockdown.yml`` again.
+
+New in this version: a module for SLC9000 settings such as LDAP, TACACS+, SNMPv3,
+syslog and SSH, a search for held console ports across the fleet, a staged firmware
+upgrade, and an access review.
+
+New Playbooks
+-------------
+
+- ``slc/slc_firmware_upgrade.yml`` - Upgrade SLC9000 firmware in batches. Backs up
+  each device, installs on the other boot bank, checks the device after the reboot
+  and goes back to the previous version when a check fails.
+- ``combo/access_review.yml`` - Write who has access to your SLCs and Percepxion to
+  CSV files for a periodic review: accounts, rights, sign-in settings and sessions,
+  with the audit logs for the period.
+- ``slc/slc_settings.yml`` - Enforce one set of settings on your SLC9000 devices.
+- ``percepxion/percepxion_ports.yml`` - Report the console ports that wait for a
+  review.
+
+Minor Changes
+-------------
+
+- ``lantronix.oob.slc_firmware``: ``state=boot_bank`` sets the bank for the next
+  reboot. ``gather_release`` looks for a newer release, and ``gather_log`` returns
+  the log of the last update.
+- ``lantronix.oob.slc_users``: ``gather_local_users`` lists every local user with
+  its group, rights and ports, without the password hashes.
+- ``lantronix.oob.percepxion_users``: ``state=query`` lists the accounts.
+- ``lantronix.oob.percepxion_import_devices``: ``telemetry`` waits for the devices to
+  connect and turns on their telemetry, which Percepxion leaves off for a new device.
+  The task fails, and says what to do, when a device doesn't connect. The module also
+  warns when a device ends up in no organization, because an SLC then sends no
+  telemetry.
+- ``lantronix.oob.percepxion_telemetry``: ``state=enabled`` and ``state=disabled``
+  choose the telemetry that Percepxion collects from a device, and ``interval`` how
+  often.
+- ``lantronix.oob.percepxion_jobs``: sends a CLI command to devices as a job
+  (``command``, ``device_ids``, ``description``), and ``state=query`` returns the
+  state and the output of the job on each device.
+- ``lantronix.oob.percepxion_firmware``: refuses a downgrade, and returns
+  ``unknown_devices``.
+- ``lantronix.oob.percepxion_devices``: reads more than one page, and warns when
+  more devices match than it returns.
+- Modules sign in again when an SLC or Percepxion ended the session during a play.
+- ``ansible_httpapi_ca_path`` is used for SLC and Percepxion connections.
+- ``lockdown.yml``: checks its confirmation, allowlist and target groups before it
+  changes anything, works with ``--check``, and still locks down the SLCs when
+  Percepxion can't be reached. An SLC session that can't be ended no longer keeps
+  the access methods on. The run still fails in both cases. Its notes now say that
+  one run covers one Percepxion organization.
+
+Upgrade Notes
+-------------
+
+- ``lantronix.oob.percepxion_jobs``: ``job_type`` takes only ``command``. No other
+  value ever created a job.
+- ``lantronix.oob.percepxion_config``: ``content_type`` takes ``config``,
+  ``template``, ``certificate`` and ``other``. Percepxion never accepted ``script``,
+  and the module can't upload a certificate.
+- ``lantronix.oob.percepxion_projects``: fails when the device is in another project
+  than ``project_tag``, instead of reporting a change that Percepxion can't make.
+- ``lantronix.oob.percepxion_projects``: ``state=absent`` removes the device from its
+  organization and the project. With an organization set, it used to remove the device
+  from the organization only, and failed without one.
+- ``lantronix.oob.percepxion_import_devices`` and ``lantronix.oob.percepxion_users``:
+  return ``unchanged`` instead of ``skipped``. Ansible took that name for its own
+  status, showed the whole task as skipped, and ran no handlers.
+- ``lantronix.oob.slc_config``: fails for every command the SLC doesn't confirm. It
+  used to recognize only some refusals.
+- ``lockdown.yml``: targets the ``percepxion_platform`` group or host, as all other
+  playbooks do.
+- ``oob_fleet_inventory`` role: writes ``oob-inventory.yml`` next to the playbook,
+  readable only by its owner, instead of ``/tmp/oob-inventory.yml``.
+- ``slc/slc_network.yml``, ``slc/slc_system.yml`` and
+  ``combo/day1_slc_onboarding.yml``: the address, hostname and description have no
+  default values. Without your own values they used to set example values, and
+  could cut off the device.
+
+Security Fixes
+--------------
+
+- ``oob_fleet_inventory`` role: a device name or ID from Percepxion could carry a
+  template that ran on the control node when the generated inventory was used.
+- ``lantronix.oob.slc_groups`` and ``lantronix.oob.percepxion_slc_groups``: with
+  ``state=absent``, an empty or refused answer from the SLC counted as "the group
+  is gone", so access stayed in place. It's now an error.
+- ``lantronix.oob.slc_groups``, ``lantronix.oob.percepxion_slc_groups`` and
+  ``lantronix.oob.slc_network``: a value with a space or line break could add other
+  settings to the command. Such values are refused.
+- ``lantronix.oob.percepxion_users``: ``all_except`` read only the first 1,000
+  accounts, and suspended the account it ran with when that account signed in with
+  its email address.
+- All connections refuse redirects, so a session token or password never goes to
+  another host.
+- ``lockdown.yml`` put the SLC session token into the task output and system log.
+- ``lantronix.oob.percepxion_config``: ``data`` no longer appears in the output or log.
+- ``examples/inventory.yml`` turned off certificate verification for the SLC.
+
+Bugfixes
+--------
+
+- ``lantronix.oob.slc_system``: setting only the hostname erased the site tag and
+  the other way round, and a change was reported as done when the SLC didn't save it.
+- ``lantronix.oob`` SLC modules: an error that the SLC reports inside a successful
+  answer counted as success. ``slc_config`` could return an empty backup, and
+  ``slc_system`` a reboot that never happened.
+- ``lantronix.oob.slc_network``: changing the address of the interface in use ended
+  in a Python error.
+- ``lantronix.oob.slc_managed_devices``: the device on the port with the highest
+  number was missing.
+- ``lantronix.oob.slc_device_ports``: ``held_only`` returned no ports, instead of an
+  error, when discovery had no states to report and one port had discovery off.
+- ``lantronix.oob.percepxion_import_devices``: devices were never imported. The
+  module now imports a device the way the Import Device screen in Percepxion does.
+  A device without ``serial_num`` was skipped as already registered, and so was a
+  device whose serial number was part of another device's.
+- ``lantronix.oob.percepxion_firmware``: reported every group as compliant and never
+  started an update. It now compares the version each device reports, and rolls out
+  the firmware file from your Percepxion content library.
+- ``lantronix.oob.percepxion_jobs``: never found an existing job.
+- ``lantronix.oob.percepxion_audit_logs``: ignored ``start_time`` and ``end_time``,
+  and returned no user entries.
+- ``lantronix.oob.percepxion_smart_groups``: a task with only a name replaced the
+  group with an empty one, ``device_ids`` had no effect, and ``group_id`` was missing
+  for a group that already existed.
+- ``lantronix.oob.percepxion_projects``: reported a change for a device that stayed
+  where it was, and success for a device that doesn't exist.
+- ``lantronix.oob.percepxion_config``: looked at the first 100 files only and could
+  replace or delete a file of another type with the same name.
+- ``lantronix.oob.percepxion_device_tags``: ``state=absent`` with an empty
+  ``device_ids`` list deleted the tag. Assigning a tag failed when one of the
+  devices already had it, and so did unassigning it from a device without it.
+- ``lantronix.oob.percepxion_event_rules``: a new rule without a target was accepted,
+  and a difference in the conditions or actions of an existing rule was not reported.
+  Percepxion refused every notification action, which left a rule that notified no
+  one. Run the task again to add the actions to such a rule. ``reminder_interval``
+  takes 1 to 10000 minutes, as Percepxion does.
+- ``lantronix.oob.percepxion_slc_groups``: one failed result check counted against
+  every running job.
+- ``project_tag`` had no effect. It now limits ``percepxion_devices`` and
+  ``percepxion_facts``, and the other modules say that they don't use it.
+- Percepxion modules could fail with "Invalid token" when the connection and the
+  modules ran with different versions of the Python ``requests`` library.
+- ``lantronix.oob.percepxion_events``: a device without an ID stopped the event
+  source. The ``percepxion_console_events`` rulebook runs one playbook per port
+  after a burst of changes.
+- ``combo/new_device_fleet_onboarding.yml``: reported all devices on the target
+  firmware without checking any, and made a smart group that matched no devices.
+- ``combo/netbox_sync.yml``: wrote the text ``null`` as the description of ports
+  without a device.
+- ``combo/security_audit.yml`` skipped Percepxion with the README inventory.
+  ``combo/fleet_health_snapshot.yml`` and ``percepxion/percepxion_facts.yml`` always
+  showed 0 devices. ``combo/incident_response_oob.yml`` confirmed a console path with
+  no device found. ``slc/slc_firmware.yml`` always showed ``unknown``. The list
+  operations of ``percepxion_device_tags.yml`` and ``percepxion_event_rules.yml``
+  showed the wrong result.
+
+New Modules
+-----------
+
+- ``lantronix.oob.percepxion_ports`` - Find console ports across the fleet, with
+  their discovery state. Requires Percepxion 6.13 or later.
+- ``lantronix.oob.slc_sessions`` - List or end user sessions on an SLC9000.
+- ``lantronix.oob.slc_settings`` - Read and enforce settings on an SLC9000.
+
 v1.8.0
 ======
 

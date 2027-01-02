@@ -2,17 +2,14 @@
 # percepxion_config, Manage configuration content objects on Percepxion
 #
 # What this does:
-#   Creates, updates, or deletes configuration content objects stored in
-#   Percepxion, config files, scripts, and certificates used in fleet
-#   config push operations.
-#
-#   Checks for existing content by name before creating (idempotent on create).
-#   Deletion requires the content object name.
+#   Uploads, replaces, or deletes configuration files and templates in the
+#   Percepxion content library. A file this playbook uploaded is replaced when
+#   its content differs.
 #
 # content_type values:
-#   config, SLC9000 configuration file content
-#   script, Shell or Python script to deploy
-#   certificate, Certificate or key file
+#   config, device configuration file
+#   template, configuration template
+#   other, any other file
 #
 # Run (create a config object from a local file):
 #   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_config.yml \
@@ -34,7 +31,7 @@
     # Content object name. Must be unique within the project.
     content_name: "baseline-config"
 
-    # Type of content object: config, script, certificate
+    # Type of content object: config, template, other
     content_type: "config"
 
     # Content body as a string.
@@ -77,6 +74,7 @@
     - name: Delete config content object "{{ content_name }}"
       lantronix.oob.percepxion_config:
         name: "{{ content_name }}"
+        content_type: "{{ content_type }}"
         state: absent
         project_tag: "{{ project_tag | default(omit) }}"
         tenant_id: "{{ tenant_id | default(omit) }}"

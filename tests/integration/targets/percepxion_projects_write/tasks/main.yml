@@ -1,5 +1,5 @@
 ---
-# percepxion_projects assigns/unassigns devices to Percepxion sub-projects.
+# percepxion_projects keeps a device in the project of the account, or removes it.
 # Real assignment/unassignment is never executed to avoid losing write-lane enrollment.
 # check_mode exercises the change-detection path; idempotency is verified separately.
 
@@ -52,6 +52,4 @@
   when: write_device_id is defined
 
 # UNTESTED STATES:
-# - real device assignment: /v3/device/assign requires org-level serial and name. Not tested (check_mode only).
-# - state=absent real unassign: not tested to avoid losing write-lane enrollment.
-# - device_id not in any project: behavior when device has no project assignment is not documented.
+# - state=absent without check mode: would take the lab device out of the project.

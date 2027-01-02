@@ -13,7 +13,7 @@
     success_msg: "setup_write_lane | snapshot | write-lane config captured successfully"
     fail_msg: "setup_write_lane | snapshot | Failed to capture write-lane config"
 
-- name: Save snapshot as CI artifact
+- name: Save the snapshot on the runner for the teardown
   ansible.builtin.copy:
     content: "{{ write_lane_snapshot.commands | join('\n') }}"
     dest: "{{ lookup('env', 'GITHUB_WORKSPACE') | default('/tmp', true) }}/write_lane_config_snapshot.txt"

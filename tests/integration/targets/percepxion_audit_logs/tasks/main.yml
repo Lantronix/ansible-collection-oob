@@ -50,7 +50,7 @@
 
 # --- ACCESS AUDIT LOGS ---
 
-- name: Query access audit logs (returns download URL)
+- name: Query the access log of the device
   lantronix.oob.percepxion_audit_logs:
     log_type: "access"
     device_id: "{{ audit_test_device_id }}"

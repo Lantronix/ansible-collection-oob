@@ -52,9 +52,13 @@ def api_error_message(exc):
     """Extract a human-readable message from a requests.HTTPError."""
     try:
         body = exc.response.json()
-        msg = body.get("message") or body.get("error") or str(exc)
+        msg = body.get("message") or body.get("error")
+        fields = body.get("fields")
+        if not msg and isinstance(fields, list):
+            # {"code": "VALIDATION_ERROR", "fields": [{"field": "id[0]", "error": "id[0] must be..."}]}
+            msg = [f.get("error") or f.get("field") if isinstance(f, dict) else f for f in fields]
         if isinstance(msg, list):
-            return "; ".join(str(m) for m in msg)
-        return msg
+            msg = "; ".join(str(m) for m in msg)
+        return msg or body.get("code") or str(exc)
     except Exception:
         return str(exc)

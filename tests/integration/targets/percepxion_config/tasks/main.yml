@@ -152,5 +152,5 @@
 #   Read-only lane account is read-only for content; add write-capable
 #   credentials to run the full CRUD path.
 # - data modify on existing object (B-1 regression): guarded by create success.
-# - content_type values beyond "config": "script" and other types assumed to behave identically.
+# - content_type values beyond "config".
 # - large data payload: behavior for configs exceeding API body size limit is untested.

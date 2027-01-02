@@ -12,9 +12,9 @@ author:
   - Lantronix Product Team (@lantronix)
 description:
   - Creates or deletes Percepxion smart groups.
-  - A smart group is a dynamic device set defined by filter criteria.
-  - Searches for an existing group by name before acting; skips creation if
-    a group with the same name already exists.
+  - A smart group is a search that Percepxion repeats, so its devices can change.
+  - Groups are matched by name. A group with another O(query_string) is replaced, and the
+    new group has a new ID.
 options:
   name:
     description: Smart group name.
@@ -23,16 +23,20 @@ options:
   query_string:
     description:
       - Filter expression defining group membership (e.g. C(device_name:SLC*)).
-      - Required when C(state=present) unless C(device_ids) is provided.
+      - Terms with a space between them must all match. C(AND) and C(OR) are not operators.
+      - Required to create a group unless C(device_ids) is provided.
     type: str
   device_ids:
     description:
       - List of device IDs to include in the smart group.
       - Used instead of C(query_string) for static group membership.
+      - Percepxion doesn't return the devices of such a group, so a group that exists is left as it is.
     type: list
     elements: str
   project_tag:
-    description: Percepxion project tag to scope the operation.
+    description:
+      - Not used. Percepxion takes the project from the account you sign in with.
+      - Accepted so that playbooks that set it keep working.
     type: str
   tenant_id:
     description: Tenant ID for Project Admin authentication.
@@ -63,8 +67,8 @@ name:
   returned: always
   type: str
 group_id:
-  description: Group ID assigned by Percepxion. Present after creation.
-  returned: when changed and state is present
+  description: The ID of the smart group in Percepxion.
+  returned: when state is present, except in check mode for a group that would be created
   type: str
   sample: ebcc77ae-b0f7-417e-b699-f63929d81ac2
 """
@@ -82,7 +86,8 @@ def _make_client(connection, module):
         csrf_token=connection.get_csrf_token(),
         project_tag=module.params.get("project_tag") or connection.get_project_tag(),
         tenant_id=module.params.get("tenant_id") or connection.get_tenant_id(),
-        verify_ssl=connection.get_option("validate_certs"),
+        verify_ssl=connection.get_verify(),
+        renew=connection.renew_token,
     )
 
 
@@ -96,6 +101,7 @@ def main():
             device_ids=dict(type="list", elements="str"),
             state=dict(type="str", default="present", choices=["present", "absent"]),
         ),
+        mutually_exclusive=[("query_string", "device_ids")],
         supports_check_mode=True,
     )
 
@@ -104,55 +110,39 @@ def main():
 
     name = module.params["name"]
     state = module.params["state"]
+    query = module.params["query_string"]
+    device_ids = module.params["device_ids"]
 
     try:
-        search = client.search_smart_groups(search_string=name)
-    except AnsibleLantronixError as exc:
-        module.fail_json(msg=str(exc))
+        group = next((g for g in client.search_all_smart_groups() if g.get("name") == name), None)
+        changed = False
+        group_id = group.get("id") if group else None
 
-    # API returns search_result (list); each item has id and name fields
-    existing = {g["name"]: g for g in search.get("search_result", [])}
-    changed = False
-    group_id = None
-
-    desired_qs = module.params.get("query_string") or ""
-
-    if state == "present" and name not in existing:
-        changed = True
-        if not module.check_mode:
-            try:
-                r = client.create_smart_group(
-                    name,
-                    query_string=module.params.get("query_string"),
-                    device_ids=module.params.get("device_ids"),
-                )
-                group_id = r.get("id")
-            except AnsibleLantronixError as exc:
-                module.fail_json(msg=str(exc))
-
-    elif state == "present" and name in existing:
-        current_qs = existing[name].get("query_string") or ""
-        if current_qs != desired_qs:
+        if state == "absent":
+            changed = group is not None
+            if changed and not module.check_mode:
+                client.delete_smart_group(group_id)
+        elif group and query and (group.get("query_string") or "") != query:
             changed = True
             if not module.check_mode:
+                client.delete_smart_group(group_id)
                 try:
-                    client.delete_smart_group(existing[name]["id"])
-                    r = client.create_smart_group(
-                        name,
-                        query_string=module.params.get("query_string"),
-                        device_ids=module.params.get("device_ids"),
-                    )
-                    group_id = r.get("id")
+                    group_id = client.create_smart_group(name, query_string=query).get("id")
                 except AnsibleLantronixError as exc:
-                    module.fail_json(msg=str(exc))
-
-    elif state == "absent" and name in existing:
-        changed = True
-        if not module.check_mode:
-            try:
-                client.delete_smart_group(existing[name]["id"])
-            except AnsibleLantronixError as exc:
-                module.fail_json(msg=str(exc))
+                    module.fail_json(changed=True, msg="The old group was deleted, and the new one could not be "
+                                                       "created: {0}".format(exc))
+        elif group and device_ids:
+            module.warn("Smart group '{0}' exists. Percepxion doesn't return its devices, so they were not compared "
+                        "with device_ids.".format(name))
+        elif not group:
+            if not query and not device_ids:
+                module.fail_json(msg="There is no smart group named '{0}'. To create it, set query_string or "
+                                     "device_ids.".format(name))
+            changed = True
+            if not module.check_mode:
+                group_id = client.create_smart_group(name, query_string=query, device_ids=device_ids).get("id")
+    except AnsibleLantronixError as exc:
+        module.fail_json(msg=str(exc))
 
     result = dict(changed=changed, name=name)
     if group_id:

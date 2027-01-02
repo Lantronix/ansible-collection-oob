@@ -14,8 +14,8 @@ description:
   - Creates or deletes Percepxion device tags and assigns or unassigns them to devices.
   - A device tag is a named, colored label used to categorize devices.
   - Matches an existing tag by name before creating, so tag creation is idempotent.
-  - Assignment calls are sent whenever C(device_ids) is provided; per-device
-    assignment state is not read back, so those runs always report changed.
+  - With O(device_ids), changes only the devices that don't have the tag yet, or still have it
+    when C(state=absent).
 options:
   name:
     description: Tag name. Tags are matched and deleted by name.
@@ -25,7 +25,7 @@ options:
     description:
       - C(present) ensures the tag exists; if C(device_ids) is given, assigns the tag to them.
       - C(absent) with C(device_ids) unassigns the tag from those devices, leaving the tag.
-      - C(absent) without C(device_ids) deletes the tag.
+      - C(absent) without C(device_ids) deletes the tag. An empty C(device_ids) list changes nothing.
       - C(query) returns all tags without changing anything.
     type: str
     default: present
@@ -41,7 +41,9 @@ options:
     type: list
     elements: str
   project_tag:
-    description: Percepxion project tag to scope the operation.
+    description:
+      - Not used. Percepxion takes the project from the account you sign in with.
+      - Accepted so that playbooks that set it keep working.
     type: str
   tenant_id:
     description: Tenant ID for Project Admin authentication.
@@ -108,7 +110,8 @@ def _make_client(connection, module):
         csrf_token=connection.get_csrf_token(),
         project_tag=module.params.get("project_tag") or connection.get_project_tag(),
         tenant_id=module.params.get("tenant_id") or connection.get_tenant_id(),
-        verify_ssl=connection.get_option("validate_certs"),
+        verify_ssl=connection.get_verify(),
+        renew=connection.renew_token,
     )
 
 
@@ -118,6 +121,12 @@ def _find_tag(client, name):
         if tag.get("name") == name:
             return tag
     return None
+
+
+def _tagged(client, tag_id, device_ids):
+    """Those of device_ids that have the tag."""
+    return [d["device_id"] for d in client.get_devices(device_ids)
+            if any(tag.get("id") == tag_id for tag in d.get("tag") or [])]
 
 
 def main():
@@ -163,16 +172,23 @@ def main():
                     )
                     tag_id = r.get("id")
             if device_ids:
-                changed = True
-                if not module.check_mode:
-                    # tag_id is None only in check_mode-before-create; guarded above
-                    client.assign_device_tag(tag_ids=[tag_id], device_ids=device_ids)
+                # Percepxion refuses the whole request when one of the devices has the tag already.
+                tagged = _tagged(client, tag_id, device_ids)
+                missing = [device for device in device_ids if device not in tagged]
+                if missing:
+                    changed = True
+                    if not module.check_mode:
+                        client.assign_device_tag(tag_ids=[tag_id], device_ids=missing)
 
         elif state == "absent":
-            if existing and device_ids:
-                changed = True
-                if not module.check_mode:
-                    client.unassign_device_tag(tag_ids=[tag_id], device_ids=device_ids)
+            if existing and device_ids is not None and not device_ids:
+                module.warn("device_ids is empty, so the tag '{0}' was neither unassigned nor deleted".format(name))
+            elif existing and device_ids:
+                tagged = _tagged(client, tag_id, device_ids)
+                if tagged:
+                    changed = True
+                    if not module.check_mode:
+                        client.unassign_device_tag(tag_ids=[tag_id], device_ids=tagged)
             elif existing:
                 changed = True
                 if not module.check_mode:

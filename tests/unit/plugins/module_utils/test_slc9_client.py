@@ -2,8 +2,11 @@ from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
 import pytest
-from unittest.mock import patch, MagicMock
-from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import SLC9Client
+from unittest.mock import patch
+from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import ConnectionDropped, SLC9Client, check_status
+from ansible_collections.lantronix.oob.tests.unit.plugins.modules.percepxion_api import FakeAPI
+
+answer = FakeAPI.response
 
 
 def make_client():
@@ -15,43 +18,35 @@ def test_build_url():
     assert client._url("/system/version") == "https://192.0.2.1/api/v2/system/version"
 
 
-def test_get_system_version_returns_dict():
+def test_get_asks_the_right_path():
     client = make_client()
-    mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "model": "SLC9032",
-        "current_firmware_version": "9.7.0.0R8",
-        "sw_python_version": "3.13.2",
-    }
-    mock_response.raise_for_status = MagicMock()
-    with patch.object(client.session, "get", return_value=mock_response) as mock_get:
-        result = client.get_system_version()
-        mock_get.assert_called_once_with("https://192.0.2.1/api/v2/system/version")
-        assert result["model"] == "SLC9032"
+    with patch.object(client.session, "get", return_value=answer(200, {"model": "SLC9032"})) as mock_get:
+        assert client.get_system_version()["model"] == "SLC9032"
+    assert mock_get.call_args[0][0] == "https://192.0.2.1/api/v2/system/version"
 
 
-def test_get_system_status_returns_dict():
+def test_get_raises_with_the_message_of_the_device():
+    from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError, AnsibleLantronixServerError
     client = make_client()
-    mock_response = MagicMock()
-    mock_response.json.return_value = {"uptime": 34060479, "temperature": 58}
-    mock_response.raise_for_status = MagicMock()
-    with patch.object(client.session, "get", return_value=mock_response):
-        result = client.get_system_status()
-        assert result["uptime"] == 34060479
-
-
-def test_get_raises_ansible_lantronix_error_on_http_error():
-    from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
-    import requests as req
-    client = make_client()
-    err_resp = MagicMock()
-    err_resp.status_code = 404
-    err_resp.json.return_value = {"message": "not found"}
-    mock_response = MagicMock()
-    mock_response.raise_for_status.side_effect = req.HTTPError(response=err_resp)
-    with patch.object(client.session, "get", return_value=mock_response):
-        with pytest.raises(AnsibleLantronixError, match="not found"):
+    with patch.object(client.session, "get", return_value=answer(403, {"message": ["no rights"]})):
+        with pytest.raises(AnsibleLantronixError, match="no rights"):
             client.get_system_version()
+    with patch.object(client.session, "get", return_value=answer(200, {"status": 500, "message": ["script failed"]})):
+        with pytest.raises(AnsibleLantronixServerError, match="script failed"):
+            client.get_system_version()
+
+
+def test_a_connection_problem_is_an_error_of_the_collection():
+    import requests as req
+    from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
+    client = make_client()
+    with patch.object(client.session, "get", side_effect=req.ConnectTimeout("timed out")):
+        with pytest.raises(AnsibleLantronixError, match="timed out"):
+            client.get_system_version()
+    with patch("ansible_collections.lantronix.oob.plugins.module_utils.slc9_client.socket.create_connection", side_effect=OSError("no route")):
+        with pytest.raises(AnsibleLantronixError, match="can't connect") as err:
+            client.reboot()
+    assert not isinstance(err.value, ConnectionDropped)
 
 
 def test_api_error_message_with_none_response():
@@ -69,11 +64,9 @@ def test_post_config_batch_connection_drop_verifies_success():
     treat it as success rather than raising."""
     client = make_client()
     commands = ["set ntp state enable sync poll poll local localserver1 pool.ntp.org"]
-    get_response = MagicMock()
-    get_response.json.return_value = {"commands": commands}
-    get_response.raise_for_status = MagicMock()
+    get_response = answer(200, {"commands": commands})
     with patch("time.sleep"), \
-         patch.object(client, "_post_one_record", side_effect=ConnectionResetError()), \
+         patch.object(client, "_send_one_record", side_effect=ConnectionDropped("reset")), \
          patch.object(client.session, "get", return_value=get_response):
         result = client.post_config_batch(commands)
         assert result["status"] == 200
@@ -87,63 +80,45 @@ def test_post_config_batch_connection_drop_raises_when_not_confirmed():
     from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
     client = make_client()
     commands = ["set ntp srcipaddr eth1"]
-    get_response = MagicMock()
-    get_response.json.return_value = {"commands": ["set hostname slc9k-dc1"]}
-    get_response.raise_for_status = MagicMock()
+    get_response = answer(200, {"commands": ["set hostname slc9k-dc1"]})
     with patch("time.sleep"), \
-         patch.object(client, "_post_one_record", side_effect=TimeoutError()), \
+         patch.object(client, "_send_one_record", side_effect=ConnectionDropped("timeout")), \
          patch.object(client.session, "get", return_value=get_response):
         with pytest.raises(AnsibleLantronixError, match="set ntp srcipaddr eth1"):
             client.post_config_batch(commands)
 
 
-def _http_error(status, message):
-    import requests as req
-    err_resp = MagicMock()
-    err_resp.status_code = status
-    err_resp.json.return_value = {"message": message}
-    return req.HTTPError(response=err_resp)
-
-
 def test_404_raises_not_found_subclass():
     from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixNotFoundError
     client = make_client()
-    resp = MagicMock()
-    resp.raise_for_status.side_effect = _http_error(404, "not found")
-    with patch.object(client.session, "get", return_value=resp):
+    with patch.object(client.session, "get", return_value=answer(404, {"message": ["not found"]})):
         with pytest.raises(AnsibleLantronixNotFoundError):
             client.get_system_version()
 
 
-def test_firmware_status_reads_version_endpoint():
-    client = make_client()
-    ok = MagicMock()
-    ok.json.return_value = {"current_firmware_version": "9.7.0.2R1"}
-    with patch.object(client.session, "get", return_value=ok) as mock_get:
-        assert client.get_firmware_status()["current_firmware_version"] == "9.7.0.2R1"
-        mock_get.assert_called_once_with("https://192.0.2.1/api/v2/firmware/version")
+@pytest.mark.parametrize("body", [{"status": 403, "error": "denied"}, {"status": "500"}, {"status": 404, "detail": "x"}])
+def test_an_error_status_in_the_body_is_an_error_whatever_else_it_holds(body):
+    from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
+    with pytest.raises(AnsibleLantronixError):
+        check_status(200, body, "/x")
 
 
-def test_firmware_status_falls_back_on_404():
-    client = make_client()
-    missing = MagicMock()
-    missing.raise_for_status.side_effect = _http_error(404, "not found")
-    ok = MagicMock()
-    ok.json.return_value = {"current_firmware_version": "9.7.0.0R10"}
-    with patch.object(client.session, "get", side_effect=[missing, ok]) as mock_get:
-        assert client.get_firmware_status()["current_firmware_version"] == "9.7.0.0R10"
-        assert mock_get.call_args_list[1][0][0] == "https://192.0.2.1/api/v2/firmware/status"
+@pytest.mark.parametrize("body", [{}, None, [], {"status": "completed"}, {"status": 200}, {"status": True}, {"status": None}])
+def test_other_bodies_are_not_errors(body):
+    check_status(200, body, "/x")
 
 
-def test_firmware_status_other_errors_do_not_fall_back():
+def test_firmware_status_falls_back_on_404_only():
     from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
     client = make_client()
-    denied = MagicMock()
-    denied.raise_for_status.side_effect = _http_error(403, "forbidden")
-    with patch.object(client.session, "get", return_value=denied) as mock_get:
+    found = answer(200, {"current_firmware_version": "9.7.0.2R1"})
+    with patch.object(client.session, "get", side_effect=[answer(404, {}), found]) as mock_get:
+        assert client.get_firmware_status()["current_firmware_version"] == "9.7.0.2R1"
+    assert [c[0][0].rsplit("/", 1)[-1] for c in mock_get.call_args_list] == ["version", "status"]
+    with patch.object(client.session, "get", return_value=answer(403, {"message": ["forbidden"]})) as mock_get:
         with pytest.raises(AnsibleLantronixError, match="forbidden"):
             client.get_firmware_status()
-        assert mock_get.call_count == 1
+    assert mock_get.call_count == 1
 
 
 def test_batch_unsupported_lines():
@@ -201,7 +176,7 @@ def test_batch_body_status_error_raises_with_device_message():
     from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
     client = make_client()
     text = '{"status": 400, "code": "INVALID_COMMAND", "message": ["Unsupported command: show px status"]}'
-    with patch.object(client, "_post_one_record", return_value=(200, text)):
+    with patch.object(client, "_send_one_record", return_value=(200, text)):
         with pytest.raises(AnsibleLantronixError, match="Unsupported command: show px status"):
             client.post_config_batch(["show px status"])
 
@@ -209,7 +184,7 @@ def test_batch_body_status_error_raises_with_device_message():
 def test_batch_http_404_raises_not_found():
     from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixNotFoundError
     client = make_client()
-    with patch.object(client, "_post_one_record", return_value=(404, '{"message": ["API endpoint is invalid"]}')):
+    with patch.object(client, "_send_one_record", return_value=(404, '{"message": ["API endpoint is invalid"]}')):
         with pytest.raises(AnsibleLantronixNotFoundError):
             client.post_config_batch(["set hostname a"])
 
@@ -217,8 +192,8 @@ def test_batch_http_404_raises_not_found():
 def test_batch_non_json_reply_raises():
     from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
     client = make_client()
-    with patch.object(client, "_post_one_record", return_value=(502, "<html>bad gateway</html>")):
-        with pytest.raises(AnsibleLantronixError, match="Invalid JSON"):
+    with patch.object(client, "_send_one_record", return_value=(502, "<html>bad gateway</html>")):
+        with pytest.raises(AnsibleLantronixError, match="HTTP 502"):
             client.post_config_batch(["set hostname a"])
 
 
@@ -226,7 +201,7 @@ def _batch_reply(message):
     import json as _json
     client = SLC9Client(host="192.0.2.1", token="t")
     body = _json.dumps({"status": 200, "code": "SUCCESS", "message": message})
-    with patch.object(client, "_post_one_record", return_value=(200, body)):
+    with patch.object(client, "_send_one_record", return_value=(200, body)):
         return client.post_config_batch(["set ntp server 192.0.2.10", "", "set network host slc-1"])
 
 
@@ -263,10 +238,7 @@ Firmware Upgrade Successful
 
 def test_update_status_with_unquoted_log_lines():
     client = SLC9Client(host="192.0.2.1", token="t")
-    resp = MagicMock()
-    resp.json.side_effect = ValueError("bad json")
-    resp.text = UNQUOTED
-    with patch.object(client.session, "get", return_value=resp):
+    with patch.object(client.session, "get", return_value=answer(200, UNQUOTED)):
         result = client.get_firmware_update_status()
     assert result["status"] == "completed"
     assert result["message"][-1] == "Firmware Upgrade Successful"

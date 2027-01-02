@@ -1,7 +1,6 @@
 ---
 # percepxion_jobs queries and manages job groups.
-# state=query is tested here; state=present create requires full operation payload
-# not available in the write-lane Percepxion project without a valid template.
+# state=query is tested here. Creating a job sends a command to a device, so unit tests cover it.
 # A non-existent name is used for query: the module returns empty job_logs (changed=false).
 
 - name: percepxion_jobs | query | query job logs for non-existent group
@@ -27,7 +26,7 @@
     fail_msg: "percepxion_jobs | query | FAIL: changed should be false"
 
 # UNTESTED STATES:
-# - state=present (create job group): requires full operation payload. CRUD lives in unit tests.
+# - state=present (create a job): covered by unit tests only.
 # - state=absent (delete job group): delete path not tested (no create in CI).
 # - query with a real job group name: job_logs fields not asserted beyond is iterable.
 # - query on a group with actual firmware/backup log entries: non-empty response not verified.

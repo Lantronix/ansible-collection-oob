@@ -97,7 +97,8 @@ def main():
     module = AnsibleModule(argument_spec=dict(), supports_check_mode=True)
 
     connection = Connection(module._socket_path)
-    client = SLC9Client(host=connection.get_option("host"), token=connection.get_token(), verify_ssl=connection.get_option("validate_certs"))
+    client = SLC9Client(host=connection.get_option("host"), token=connection.get_token(),
+                        verify_ssl=connection.get_verify(), renew=connection.renew_token)
 
     try:
         current = client.get_firmware_status().get("current_firmware_version", "")

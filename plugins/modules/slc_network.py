@@ -107,11 +107,12 @@ commands:
   version_added: "1.7.0"
 """
 
+import ipaddress
 import re
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.connection import Connection
-from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import SLC9Client, parse_network_port_states
+from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import ConnectionDropped, SLC9Client, parse_network_port_states
 from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
 
 
@@ -168,8 +169,16 @@ def main():
     if port is None:
         module.fail_json(msg="interface must be eth1 to eth4, got '{0}'".format(iface_name))
 
+    if not module.params["dhcp"]:
+        for option in ("ipv4_address", "netmask"):
+            try:
+                ipaddress.IPv4Address(module.params[option])
+            except ValueError:
+                module.fail_json(msg="{0} is not an IPv4 value: {1!r}".format(option, module.params[option]))
+
     connection = Connection(module._socket_path)
-    client = SLC9Client(host=connection.get_option("host"), token=connection.get_token(), verify_ssl=connection.get_option("validate_certs"))
+    client = SLC9Client(host=connection.get_option("host"), token=connection.get_token(),
+                        verify_ssl=connection.get_verify(), renew=connection.renew_token)
 
     try:
         raw = client.get_config_commands().get("commands", "")
@@ -193,6 +202,9 @@ def main():
     if changed and not module.check_mode:
         try:
             client.post_config_batch(commands)
+        except ConnectionDropped as exc:
+            # The normal result when the change moves the address this task is connected to.
+            module.warn("{0} was changed, and the result could not be read back. {1}".format(iface_name, exc))
         except AnsibleLantronixError as exc:
             module.fail_json(msg=str(exc), commands=commands, previous=current)
 

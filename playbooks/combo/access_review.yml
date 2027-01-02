@@ -1,0 +1,234 @@
+---
+# COMBO: Access Review
+# Persona: Security or compliance owner who signs off who can reach the consoles
+#
+# What this does:
+#   Writes evidence of who has access to your out-of-band estate to review_dir on
+#   the control node. Changes nothing on the SLCs or in Percepxion.
+#
+#   accounts.csv        Local users on each SLC and accounts in Percepxion, with
+#                       role or group, rights, ports, state and last sign-in
+#   authentication.csv  Remote authentication on each SLC: LDAP, RADIUS and
+#                       TACACS+, on or off, with the servers
+#   sessions.csv        Web, web terminal and API sessions open during the run.
+#                       SSH and Telnet logins aren't in the SLC's session list.
+#   audit-<host>.json   Percepxion user and device audit entries for the period
+#
+# No file holds a password, password hash or shared secret. They do hold names
+# and email addresses, so only your account can read them.
+#
+# The run fails at the end when a host could not be read, because the review would
+# be incomplete. The files then cover the other hosts.
+#
+# The SLC account needs full administrator rights. The Percepxion account must be
+# able to read users and audit logs. A Project Admin sees the Project Admin
+# accounts, and the accounts and audit logs of each organization in
+# review_tenant_ids, which it needs. Leave percepxion_tenant_id unset for it.
+#
+# Run (the last 90 days):
+#   ansible-playbook -i inventory.yml playbooks/combo/access_review.yml
+#
+# Run (a quarter, with two organizations):
+#   ansible-playbook -i inventory.yml playbooks/combo/access_review.yml \
+#     -e "review_start=2026-10-01T00:00:00Z review_end=2026-12-31T23:59:59Z" \
+#     -e '{"review_tenant_ids": ["<id 1>", "<id 2>"]}'
+#
+# To review some hosts only, add localhost to the limit: --limit slc9k-datacenter,localhost
+# The run then ends with an error that names the hosts it left out.
+
+- name: Read access on the SLCs
+  hosts: slc_devices
+  gather_facts: false
+  tasks:
+    - name: Stop when --limit leaves out the host that writes the files
+      ansible.builtin.assert:
+        that: ansible_limit is not defined or 'localhost' in ansible_limit
+        fail_msg: Add localhost to --limit, for example --limit slc9k-datacenter,localhost. It writes the files.
+        quiet: true
+
+    - name: Read one SLC
+      block:
+        - name: Read the local users
+          lantronix.oob.slc_users:
+            gather_local_users: true
+          register: review_users
+
+        - name: Read the open sessions
+          lantronix.oob.slc_sessions:
+          register: review_sessions
+
+        - name: Read the remote authentication settings
+          lantronix.oob.slc_settings:
+            groups: [ldap, radius, tacacs]
+          register: review_auth
+
+        - name: Mark this SLC as read
+          ansible.builtin.set_fact:
+            review_complete: true
+      rescue:
+        # Ansible ends the run when every host of a play fails. This keeps it going, and the last play reports the host.
+        - name: Say why this host is missing from the review
+          ansible.builtin.debug:
+            msg: "{{ inventory_hostname }} could not be read: {{ ansible_failed_result.msg | default('see the error above') }}"
+
+- name: Read access in Percepxion
+  hosts: percepxion_platform
+  gather_facts: false
+  vars:
+    review_tenant_ids: []
+    review_start: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(now().timestamp() - 90 * 86400, utc=true) }}"
+    review_end: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+    # Newest entries per log. A log that reaches this number may be cut off, and the run says so.
+    review_limit: 10000
+    # A Project Admin reads audit logs one organization at a time. An empty ID is the account's own organization.
+    review_audit_scopes: "{{ review_tenant_ids or [''] }}"
+  tasks:
+    - name: Stop when --limit leaves out the host that writes the files
+      ansible.builtin.assert:
+        that: ansible_limit is not defined or 'localhost' in ansible_limit
+        fail_msg: Add localhost to --limit, for example --limit slc9k-datacenter,localhost. It writes the files.
+        quiet: true
+
+    - name: Read one Percepxion account
+      block:
+        - name: Read the accounts
+          lantronix.oob.percepxion_users:
+            state: query
+            tenant_id: "{{ item | default(omit, true) }}"
+          loop: "{{ [''] + review_tenant_ids }}"
+          register: review_accounts
+
+        - name: Read the user audit log
+          lantronix.oob.percepxion_audit_logs:
+            log_type: user
+            start_time: "{{ review_start }}"
+            end_time: "{{ review_end }}"
+            limit: "{{ review_limit }}"
+            tenant_id: "{{ item | default(omit, true) }}"
+          loop: "{{ review_audit_scopes }}"
+          register: review_user_audit
+
+        - name: Read the device audit log
+          lantronix.oob.percepxion_audit_logs:
+            log_type: device
+            start_time: "{{ review_start }}"
+            end_time: "{{ review_end }}"
+            limit: "{{ review_limit }}"
+            tenant_id: "{{ item | default(omit, true) }}"
+          loop: "{{ review_audit_scopes }}"
+          register: review_device_audit
+
+        - name: Keep the parts that go into the files
+          ansible.builtin.set_fact:
+            review_complete: true
+            review_cut_off: >-
+              {{ (review_user_audit.results + review_device_audit.results) | map(attribute='audit_logs') | map('length')
+                 | select('ge', review_limit | int) | list | length > 0 }}
+            review_audit:
+              period: {start: "{{ review_start }}", end: "{{ review_end }}"}
+              user: "{{ review_user_audit.results | map(attribute='audit_logs') | flatten(levels=1) }}"
+              device: "{{ review_device_audit.results | map(attribute='audit_logs') | flatten(levels=1) }}"
+      rescue:
+        # Ansible ends the run when every host of a play fails. This keeps it going, and the last play reports the host.
+        - name: Say why this host is missing from the review
+          ansible.builtin.debug:
+            msg: "{{ inventory_hostname }} could not be read: {{ ansible_failed_result.msg | default('see the error above') }}"
+
+- name: Write the access review
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    review_dir: "{{ inventory_dir | default(playbook_dir, true) }}/access-review-{{ now(utc=true).strftime('%Y-%m-%d') }}"
+    review_slcs: "{{ query('ansible.builtin.inventory_hostnames', 'slc_devices') }}"
+    review_platforms: "{{ query('ansible.builtin.inventory_hostnames', 'percepxion_platform') }}"
+    review_read: "{{ (review_slcs + review_platforms) | select('in', hostvars) | list
+                     | map('extract', hostvars) | selectattr('review_complete', 'defined') | map(attribute='inventory_hostname') | list }}"
+    review_missing: "{{ (review_slcs + review_platforms) | difference(review_read) }}"
+  tasks:
+    - name: Stop when nothing could be read
+      ansible.builtin.assert:
+        that: review_read | length > 0
+        fail_msg: No host could be read. Check the slc_devices and percepxion_platform groups of the inventory.
+        quiet: true
+
+    - name: Create the review directory
+      ansible.builtin.file:
+        path: "{{ review_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Write the accounts
+      ansible.builtin.template:
+        src: access_review.csv.j2
+        dest: "{{ review_dir }}/accounts.csv"
+        mode: "0600"
+      vars:
+        columns: [system, username, email, role_or_group, rights, data_ports, listen_ports, clear_ports, enabled, last_sign_in]
+        rows: >-
+          {%- set found = [] -%}
+          {%- for host in review_slcs if host in review_read -%}
+          {%- for user in hostvars[host].review_users.local_users -%}
+          {%- set _ = found.append([host, user.username, '', user.group, user.permissions, user.dataports, user.listenports,
+                                    user.clearports, '', '']) -%}
+          {%- endfor -%}{%- endfor -%}
+          {%- for host in review_platforms if host in review_read -%}
+          {%- for user in hostvars[host].review_accounts.results | map(attribute='users') | flatten(levels=1) -%}
+          {%- set _ = found.append([host, user.username, user.email, user.role, '', '', '', '', user.enabled | string, user.last_login_at]) -%}
+          {%- endfor -%}{%- endfor -%}
+          {{ found | unique }}
+
+    - name: Write the remote authentication settings
+      ansible.builtin.template:
+        src: access_review.csv.j2
+        dest: "{{ review_dir }}/authentication.csv"
+        mode: "0600"
+      vars:
+        columns: [system, method, enabled, servers]
+        rows: >-
+          {%- set found = [] -%}
+          {%- for host in review_slcs if host in review_read -%}
+          {%- for method, fields in hostvars[host].review_auth.settings.items() -%}
+          {%- set servers = [fields.server1 | default({}), fields.server2 | default({}), fields.server3 | default({})]
+                            | map(attribute='value', default='') | select | reject('equalto', '0.0.0.0') | join(' ') -%}
+          {%- set _ = found.append([host, method, 'yes' if fields.enabled.value == 'Enable' else 'no', servers]) -%}
+          {%- endfor -%}{%- endfor -%}
+          {{ found }}
+
+    - name: Write the open sessions
+      ansible.builtin.template:
+        src: access_review.csv.j2
+        dest: "{{ review_dir }}/sessions.csv"
+        mode: "0600"
+      vars:
+        columns: [system, username, session_type, remote_ip, login_time]
+        rows: >-
+          {%- set found = [] -%}
+          {%- for host in review_slcs if host in review_read -%}
+          {%- for item in hostvars[host].review_sessions.sessions -%}
+          {%- set _ = found.append([host, item.username, item.session_type, item.remote_ip, item.login_time]) -%}
+          {%- endfor -%}{%- endfor -%}
+          {{ found }}
+
+    - name: Write the audit entries
+      ansible.builtin.copy:
+        content: "{{ hostvars[item].review_audit | to_nice_json }}\n"
+        dest: "{{ review_dir }}/audit-{{ item }}.json"
+        mode: "0600"
+      loop: "{{ review_platforms | select('in', review_read) | list }}"
+
+    - name: Show where the files are
+      ansible.builtin.debug:
+        msg: "The access review of {{ review_read | length }} hosts is in {{ review_dir }}"
+
+    - name: Fail when a host is missing or an audit log may be cut off
+      ansible.builtin.fail:
+        msg: >-
+          The access review is incomplete.
+          {{ 'Not read: ' ~ (review_missing | join(', ')) ~ '.' if review_missing }}
+          {{ 'Audit logs with more than review_limit entries: ' ~ (review_cut | join(', '))
+             ~ '. Raise review_limit or choose a shorter period.' if review_cut }}
+      vars:
+        review_cut: "{{ review_read | map('extract', hostvars) | selectattr('review_cut_off', 'defined')
+                        | selectattr('review_cut_off') | map(attribute='inventory_hostname') | list }}"
+      when: review_missing | length > 0 or review_cut | length > 0

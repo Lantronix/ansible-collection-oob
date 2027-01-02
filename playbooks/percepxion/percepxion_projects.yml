@@ -1,21 +1,23 @@
 ---
-# percepxion_projects, Assign or unassign a device from a Percepxion project
+# percepxion_projects, Keep a device in your Percepxion project, or remove it
 #
 # What this does:
-#   Assigns a device to a named project or removes it from its current project.
-#   Checks current project assignment before acting, only calls assign or
-#   unassign when the state differs (idempotent).
+#   assign    Checks that the device is in the project you name and, with
+#             tenant_id set, adds it to that organization if it has none.
+#   unassign  Removes the device from your project.
+#   Percepxion takes the project from the account you sign in with. To bring a
+#   new device into your project, use percepxion_import_devices.yml.
 #
-# How to find device_id:
-#   Run percepxion_devices.yml first and note the id field for your device.
+# How to find device_id and target_project:
+#   Run percepxion_devices.yml first and note device_id and project_tag.
 #
 # Run (assign a device to a project):
 #   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_projects.yml \
-#     -e "device_id=abc-123 target_project=my-project operation=assign"
+#     -e "device_id=<device ID> target_project=<project_tag> operation=assign"
 #
 # Run (unassign a device from its project):
 #   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_projects.yml \
-#     -e "device_id=abc-123 operation=unassign"
+#     -e "device_id=<device ID> operation=unassign"
 
 - name: Manage Percepxion device project assignment
   hosts: percepxion_platform
@@ -23,10 +25,10 @@
 
   vars:
     # Required: the Percepxion device ID to manage.
-    # Get this from percepxion_devices.yml output (id field).
+    # Get this from percepxion_devices.yml output (device_id field).
     device_id: ""
 
-    # The project tag to assign to. Required when operation=assign.
+    # The project_tag the device has. Required when operation=assign.
     target_project: ""
 
     # "assign" (state=present) or "unassign" (state=absent)

@@ -1,140 +1,80 @@
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
-import hashlib
-from unittest.mock import patch, MagicMock
 from ansible_collections.lantronix.oob.plugins.modules import percepxion_config
+from ansible_collections.lantronix.oob.tests.unit.plugins.modules.percepxion_api import run
+
+SEARCH = "/v3/content/search"
+CREATE = "/v3/content/create"
+DELETE = "/v3/content/delete"
+BASE = {"name": "baseline", "data": "set ntp state enable"}
 
 
-def _hash(data):
-    if not data:
-        return ""
-    return "sha256:" + hashlib.sha256(data.encode("utf-8")).hexdigest()
+def library(*items):
+    return {SEARCH: {"total": len(items), "result": [dict(i) for i in items]}, CREATE: {"id": "c-new"}}
 
 
-def _existing(data="set hostname x", content_type="config"):
-    return {"result": [{"id": "c-001", "name": "baseline-config", "type": content_type, "description": _hash(data)}]}
+OURS = {"id": "c-1", "name": "baseline", "type": "config", "description": percepxion_config._content_hash(BASE["data"])}
 
 
-NO_CONTENT = {"result": []}
-# Fixture for an item created outside this module (no hash in description)
-EXISTING_UNMANAGED = {"result": [{"id": "c-001", "name": "baseline-config", "type": "config", "description": "user description"}]}
+def test_upload():
+    r = run(percepxion_config, BASE, library())
+    assert r["changed"] is True and r["content_id"] == "c-new"
+    assert r.sent(CREATE)[0]["type"] == "config" and r.sent(SEARCH)[0]["type"] == "config"
 
 
-def run_module(params, check_mode=False, search_result=None):
-    result = search_result if search_result is not None else NO_CONTENT
-    with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_config.AnsibleModule") as mock_mod:
-        with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_config.Connection") as mock_conn_cls:
-            with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_config.PercepxionClient") as mock_cls:
-                instance = MagicMock()
-                instance.search_content.return_value = result
-                instance.create_content.return_value = {"id": "c-002"}
-                instance.delete_content.return_value = {}
-                mock_cls.return_value = instance
-
-                mock_conn = MagicMock()
-                mock_conn.get_token.return_value = "test-token"
-                mock_conn.get_csrf_token.return_value = "test-csrf"
-                _conn_opts = {"host": "api.consoleflow.com", "validate_certs": False}
-                mock_conn.get_option.side_effect = _conn_opts.get
-                mock_conn_cls.return_value = mock_conn
-
-                m = MagicMock()
-                m.params = params
-                m.check_mode = check_mode
-                m._socket_path = "/tmp/fake-socket"
-                mock_mod.return_value = m
-
-                percepxion_config.main()
-                return m, instance, mock_cls
+def test_same_data_is_no_change():
+    r = run(percepxion_config, BASE, library(OURS))
+    assert r["changed"] is False and not r.writes
 
 
-def test_creates_when_missing():
-    m, client, mock_cls = run_module({"name": "baseline-config", "content_type": "config", "data": "set hostname x", "state": "present"})
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.create_content.assert_called_once_with("baseline-config", "config", "set hostname x", description=_hash("set hostname x"))
+def test_other_data_replaces_the_file():
+    r = run(percepxion_config, dict(BASE, data="set ntp state disable"), library(OURS))
+    assert r["changed"] is True
+    assert r.writes == [("POST", DELETE), ("POST", CREATE)]
 
 
-def test_no_change_when_exists_same_data():
-    m, client, mock_cls = run_module(
-        {"name": "baseline-config", "content_type": "config", "data": "set hostname x", "state": "present"},
-        search_result=_existing("set hostname x"),
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    client.create_content.assert_not_called()
-    client.delete_content.assert_not_called()
+def test_a_failed_replacement_says_that_the_old_file_is_gone():
+    answers = dict(library(OURS), **{CREATE: (400, {"message": ["too large"]})})
+    r = run(percepxion_config, dict(BASE, data="x"), answers)
+    assert r["failed"] and r["changed"] is True and "old version was deleted" in r["msg"] and "too large" in r["msg"]
 
 
-def test_update_when_data_changes():
-    m, client, mock_cls = run_module(
-        {"name": "baseline-config", "content_type": "config", "data": "set hostname y", "state": "present"},
-        search_result=_existing("set hostname x"),
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.delete_content.assert_called_once_with("c-001")
-    client.create_content.assert_called_once_with("baseline-config", "config", "set hostname y", description=_hash("set hostname y"))
+def test_a_file_from_elsewhere_is_left_alone_with_a_warning():
+    r = run(percepxion_config, BASE, library(dict(OURS, description="made by hand")))
+    assert r["changed"] is False and not r.writes and r.warnings
 
 
-def test_update_when_type_changes():
-    m, client, mock_cls = run_module(
-        {"name": "baseline-config", "content_type": "script", "data": "set hostname x", "state": "present"},
-        search_result=_existing("set hostname x", content_type="config"),
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.delete_content.assert_called_once_with("c-001")
-    client.create_content.assert_called_once_with("baseline-config", "script", "set hostname x", description=_hash("set hostname x"))
+def test_absent_with_two_types_needs_a_type():
+    items = (OURS, dict(OURS, id="c-2", type="template"))
+    r = run(percepxion_config, {"name": "baseline", "state": "absent"}, library(*items))
+    assert r["failed"] and "content_type" in r["msg"] and not r.writes
 
 
-def test_check_mode_blocks_update():
-    m, client, mock_cls = run_module(
-        {"name": "baseline-config", "content_type": "config", "data": "set hostname y", "state": "present"},
-        check_mode=True,
-        search_result=_existing("set hostname x"),
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.delete_content.assert_not_called()
-    client.create_content.assert_not_called()
+def test_absent_never_deletes_firmware():
+    r = run(percepxion_config, {"name": "baseline", "state": "absent"}, library(dict(OURS, type="firmware")))
+    assert r["changed"] is False and not r.writes
 
 
-def test_deletes_when_absent():
-    m, client, mock_cls = run_module(
-        {"name": "baseline-config", "content_type": "config", "data": None, "state": "absent"},
-        search_result=_existing(),
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.delete_content.assert_called_once_with("c-001")
+def test_absent():
+    r = run(percepxion_config, {"name": "baseline", "state": "absent"}, library(OURS))
+    assert r["changed"] is True and r.sent(DELETE) == [{"id": ["c-1"]}]
 
 
-def test_check_mode_blocks_create():
-    m, client, mock_cls = run_module(
-        {"name": "new-config", "content_type": "config", "data": "x", "state": "present"},
-        check_mode=True,
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.create_content.assert_not_called()
+def test_present_needs_data():
+    assert run(percepxion_config, {"name": "baseline"})["failed"]
+    assert run(percepxion_config, {"name": "baseline", "data": ""})["failed"]
 
 
-def test_unmanaged_item_no_false_positive():
-    """Items without a hash in description (created outside this module) should not trigger updates."""
-    m, client, mock_cls = run_module(
-        {"name": "baseline-config", "content_type": "config", "data": "anything", "state": "present"},
-        search_result=EXISTING_UNMANAGED,
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    client.create_content.assert_not_called()
-    client.delete_content.assert_not_called()
+def test_certificate_upload_is_refused():
+    assert "certificate" in run(percepxion_config, dict(BASE, content_type="certificate"))["msg"]
 
 
-def test_percepxion_config_passes_validate_certs_to_client():
-    m, _instance, mock_cls = run_module({"name": "cfg", "content_type": "config", "data": None, "state": "present"})
-    call_kwargs = mock_cls.call_args[1]
-    assert "verify_ssl" in call_kwargs
-    assert call_kwargs["verify_ssl"] is False
+def test_check_mode():
+    r = run(percepxion_config, dict(BASE, data="x"), library(OURS), check_mode=True)
+    assert r["changed"] is True and not r.writes
+
+
+def test_the_organization_goes_along():
+    r = run(percepxion_config, BASE, library(), tenant_id="org-1")
+    assert all(body["tenant_id"] == "org-1" for dummy, dummy2, body in r.calls)

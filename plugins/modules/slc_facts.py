@@ -124,7 +124,7 @@ def main():
     token = connection.get_token()
     host = connection.get_option("host")
 
-    client = SLC9Client(host=host, token=token, verify_ssl=connection.get_option("validate_certs"))
+    client = SLC9Client(host=host, token=token, verify_ssl=connection.get_verify(), renew=connection.renew_token)
 
     version = _safe_get(module, "/system/version", client.get_system_version)
     status = _safe_get(module, "/system/status", client.get_system_status)

@@ -1,223 +1,104 @@
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
-from unittest.mock import patch, MagicMock
 from ansible_collections.lantronix.oob.plugins.modules import percepxion_users
+from ansible_collections.lantronix.oob.tests.unit.plugins.modules.percepxion_api import run
 
-EXISTING_USERS = {"result": [{"id": "u-001", "username": "netops", "role": "admin", "enabled": True}]}
-SUSPENDED_USER = {"result": [{"id": "u-001", "username": "netops", "role": "admin", "enabled": False}]}
-EMPTY_USERS = {"result": []}
-FLEET_USERS = {"result": [
-    {"id": "u-001", "username": "netops", "role": "admin", "enabled": True, "email": "netops@example.com"},
-    {"id": "u-002", "username": "contractor", "role": "user", "enabled": True, "email": "JDoe@Example.com"},
-    {"id": "u-003", "username": "breakglass", "role": "admin", "enabled": True, "email": "bg@example.com"},
-    {"id": "u-004", "username": "parked", "role": "user", "enabled": False, "email": "parked@example.com"},
-]}
-
-
-def run_module(params, check_mode=False, existing=None):
-    search_result = existing if existing is not None else EXISTING_USERS
-    with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_users.AnsibleModule") as mock_mod:
-        with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_users.Connection") as mock_conn_cls:
-            with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_users.PercepxionClient") as mock_cls:
-                instance = MagicMock()
-                instance.search_users.return_value = search_result
-                instance.create_user.return_value = {}
-                instance.delete_users.return_value = {}
-                instance.set_users_enabled.return_value = {}
-                mock_cls.return_value = instance
-
-                mock_conn = MagicMock()
-                mock_conn.get_token.return_value = "test-token"
-                mock_conn.get_csrf_token.return_value = "test-csrf"
-                _conn_opts = {"host": "api.consoleflow.com", "validate_certs": False, "remote_user": "netops"}
-                mock_conn.get_option.side_effect = _conn_opts.get
-                mock_conn_cls.return_value = mock_conn
-
-                m = MagicMock()
-                m.params = params
-                m.check_mode = check_mode
-                m._socket_path = "/tmp/fake-socket"
-                m.exit_json.side_effect = SystemExit
-                m.fail_json.side_effect = SystemExit
-                mock_mod.return_value = m
-
-                try:
-                    percepxion_users.main()
-                except SystemExit:
-                    pass
-                return m, instance, mock_cls
+SEARCH = "/v2/user/search"
+WRITE = "/v1/user"
+NETOPS = {"id": "u-1", "username": "netops", "enabled": True, "email": "netops@example.com"}
+CONTRACTOR = {"id": "u-2", "username": "contractor", "enabled": True, "email": "JDoe@Example.com"}
+BREAKGLASS = {"id": "u-3", "username": "breakglass", "enabled": True, "email": "bg@example.com"}
+PARKED = {"id": "u-4", "username": "parked", "enabled": False, "email": "parked@example.com"}
+FLEET = {SEARCH: {"total": 4, "result": [NETOPS, CONTRACTOR, BREAKGLASS, PARKED]}}
 
 
-def _params(**over):
-    base = {"username": "netops", "usernames": None, "all_except": None, "role": "admin",
-            "password": None, "state": "present", "project_tag": None, "tenant_id": None}
-    base.update(over)
-    return base
+def suspended(r):
+    return sorted(u["user_id"] for body in r.sent(WRITE) for u in body["users"] if u["enable"] is False)
 
 
-def test_no_change_when_user_exists():
-    m, client, mock_cls = run_module(_params(state="present"))
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    client.create_user.assert_not_called()
+def test_present_when_the_user_exists():
+    r = run(percepxion_users, {"username": "netops"}, FLEET)
+    assert r["changed"] is False and not r.writes
 
 
-def test_changed_when_new_user():
-    m, client, mock_cls = run_module(_params(username="newuser", role="user", password="Secret1"), existing=EMPTY_USERS)
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.create_user.assert_called_once()
+def test_create():
+    r = run(percepxion_users, {"username": "new", "role": "user", "password": "x"}, FLEET)
+    assert r["changed"] is True
+    assert r.sent("/v2/user/create") == [{"username": "new", "role": "user", "password": "x"}]
 
 
-def test_absent_removes_user_by_id():
-    m, client, mock_cls = run_module(_params(role=None, state="absent"))
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.delete_users.assert_called_once_with(["u-001"])
+def test_create_not_served_says_to_invite():
+    r = run(percepxion_users, {"username": "new"}, dict(FLEET, **{"/v2/user/create": (404, {"message": ["no"]})}))
+    assert r["failed"] and "Invite" in r["msg"]
 
 
-def test_suspend_enabled_user():
-    m, client, mock_cls = run_module(_params(state="suspended"))
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.set_users_enabled.assert_called_once_with(["u-001"], enable=False)
+def test_absent():
+    r = run(percepxion_users, {"username": "parked", "state": "absent"}, FLEET)
+    assert r["changed"] is True and r.writes == [("DELETE", WRITE)] and r.sent(WRITE) == [{"users": [{"id": "u-4"}]}]
 
 
-def test_suspend_already_suspended_is_noop():
-    m, client, mock_cls = run_module(_params(state="suspended"), existing=SUSPENDED_USER)
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    client.set_users_enabled.assert_not_called()
+def test_suspend_and_enable_one():
+    assert suspended(run(percepxion_users, {"username": "netops", "state": "suspended"}, FLEET)) == ["u-1"]
+    r = run(percepxion_users, {"username": "parked", "state": "enabled"}, FLEET)
+    assert r.sent(WRITE) == [{"users": [{"user_id": "u-4", "enable": True}]}]
+    r = run(percepxion_users, {"username": "parked", "state": "suspended"}, FLEET)
+    assert r["changed"] is False and not r.writes
 
 
-def test_enable_suspended_user():
-    m, client, mock_cls = run_module(_params(state="enabled"), existing=SUSPENDED_USER)
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.set_users_enabled.assert_called_once_with(["u-001"], enable=True)
+def test_missing_user_reads_well():
+    assert "cannot suspend user 'x'" in run(percepxion_users, {"username": "x", "state": "suspended"}, FLEET)["msg"]
 
 
-def test_suspend_missing_user_fails():
-    try:
-        run_module(_params(username="ghost", state="suspended"), existing=EMPTY_USERS)
-    except SystemExit:
-        pass
-    # fail_json raised SystemExit via side_effect; the assertion is that we got here
+def test_usernames_take_names_and_addresses():
+    r = run(percepxion_users, {"usernames": ["netops", "jdoe@example.com", "parked"], "state": "suspended"}, FLEET)
+    assert suspended(r) == ["u-1", "u-2"] and r["unchanged"] == ["parked"]
 
 
-def test_check_mode_blocks_create():
-    m, client, mock_cls = run_module(
-        _params(username="newuser", role="user", password="x"),
-        check_mode=True, existing=EMPTY_USERS,
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.create_user.assert_not_called()
+def test_unknown_name_in_a_list_changes_nobody():
+    r = run(percepxion_users, {"usernames": ["netops", "ghost"], "state": "suspended"}, FLEET)
+    assert r["failed"] and "ghost" in r["msg"] and not r.writes
 
 
-def test_percepxion_users_passes_validate_certs_to_client():
-    m, _instance, mock_cls = run_module(_params())
-    call_kwargs = mock_cls.call_args[1]
-    assert "verify_ssl" in call_kwargs
-    assert call_kwargs["verify_ssl"] is False
+def test_all_except_keeps_the_operator_by_name_and_by_address():
+    for user in ("netops", "NetOps@example.com"):
+        r = run(percepxion_users, {"all_except": ["breakglass"], "state": "suspended"}, FLEET, user=user)
+        assert suspended(r) == ["u-2"], user
 
 
-def test_bulk_suspend_by_username_and_email():
-    m, client, mock_cls = run_module(
-        _params(username=None, usernames=["contractor", "netops@example.com"], state="suspended"),
-        existing=FLEET_USERS)
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    assert sorted(u["username"] for u in kwargs["users"]) == ["contractor", "netops"]
-    client.set_users_enabled.assert_called_once()
-    ids, called_kwargs = client.set_users_enabled.call_args[0][0], client.set_users_enabled.call_args[1]
-    assert sorted(ids) == ["u-001", "u-002"]
-    assert called_kwargs["enable"] is False
+def test_all_except_without_a_known_operator_fails():
+    r = run(percepxion_users, {"all_except": ["breakglass"], "state": "suspended"}, FLEET, user=None)
+    assert r["failed"] and not r.writes
 
 
-def test_bulk_email_match_is_case_insensitive():
-    m, client, mock_cls = run_module(
-        _params(username=None, usernames=["jdoe@example.com"], state="suspended"), existing=FLEET_USERS)
-    kwargs = m.exit_json.call_args[1]
-    assert [u["username"] for u in kwargs["users"]] == ["contractor"]
+def test_all_except_reads_every_page_of_users():
+    first = [{"id": "p{0}".format(n), "username": "user{0}".format(n), "enabled": False} for n in range(500)]
+    r = run(percepxion_users, {"all_except": ["breakglass"], "state": "suspended"},
+            {SEARCH: [{"result": first}, {"result": [NETOPS, CONTRACTOR, BREAKGLASS]}]}, user="netops")
+    assert suspended(r) == ["u-2"]
 
 
-def test_bulk_skips_users_already_in_state():
-    m, client, mock_cls = run_module(
-        _params(username=None, usernames=["parked", "contractor"], state="suspended"), existing=FLEET_USERS)
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["skipped"] == ["parked"]
-    assert [u["username"] for u in kwargs["users"]] == ["contractor"]
+def test_bulk_options_only_suspend_or_enable():
+    assert run(percepxion_users, {"usernames": ["netops"], "state": "present"}, FLEET)["failed"]
+    assert run(percepxion_users, {"all_except": ["netops"], "state": "enabled"}, FLEET)["failed"]
 
 
-def test_bulk_all_in_state_is_noop():
-    m, client, mock_cls = run_module(
-        _params(username=None, usernames=["parked"], state="suspended"), existing=FLEET_USERS)
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    client.set_users_enabled.assert_not_called()
+def test_check_mode():
+    for params in ({"username": "new"}, {"username": "netops", "state": "absent"}, {"all_except": ["netops"], "state": "suspended"}):
+        r = run(percepxion_users, params, FLEET, check_mode=True)
+        assert r["changed"] is True and not r.writes
 
 
-def test_bulk_unknown_user_fails():
-    m, client, mock_cls = run_module(
-        _params(username=None, usernames=["ghost"], state="suspended"), existing=FLEET_USERS)
-    assert "ghost" in m.fail_json.call_args[1]["msg"]
-    client.set_users_enabled.assert_not_called()
+def test_query_lists_the_accounts():
+    record = {"id": "u-9", "username": "jdoe", "email": "jdoe@example.com", "enabled": True, "role": "admin",
+              "last_login_at": "2027-01-01T00:00:00Z", "project_id": "p"}
+    r = run(percepxion_users, {"state": "query"}, {"/v2/user/search": {"result": [record]}})
+    assert r["changed"] is False and not r.writes
+    assert r["users"] == [{"username": "jdoe", "email": "jdoe@example.com", "firstname": "", "lastname": "", "role": "admin",
+                           "last_login_at": "2027-01-01T00:00:00Z", "user_id": "u-9", "enabled": True}]
+    assert run(percepxion_users, {"state": "query", "username": "x"}, {})["failed"]
 
 
-def test_all_except_protects_allowlist_and_operator():
-    # operator (remote_user) is netops; allowlist is breakglass; parked is already suspended
-    m, client, mock_cls = run_module(
-        _params(username=None, all_except=["breakglass"], state="suspended"), existing=FLEET_USERS)
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    assert [u["username"] for u in kwargs["users"]] == ["contractor"]
-    assert kwargs["skipped"] == ["parked"]
-    assert client.set_users_enabled.call_args[0][0] == ["u-002"]
-
-
-def test_all_except_requires_suspended():
-    m, client, mock_cls = run_module(
-        _params(username=None, all_except=["breakglass"], state="enabled"), existing=FLEET_USERS)
-    assert "all_except" in m.fail_json.call_args[1]["msg"]
-    client.set_users_enabled.assert_not_called()
-
-
-def test_bulk_rejects_present_state():
-    m, client, mock_cls = run_module(
-        _params(username=None, usernames=["contractor"], state="present"), existing=FLEET_USERS)
-    assert "usernames" in m.fail_json.call_args[1]["msg"]
-    client.create_user.assert_not_called()
-
-
-def test_bulk_check_mode_reports_without_writing():
-    m, client, mock_cls = run_module(
-        _params(username=None, all_except=["breakglass"], state="suspended"), check_mode=True, existing=FLEET_USERS)
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    assert [u["username"] for u in kwargs["users"]] == ["contractor"]
-    client.set_users_enabled.assert_not_called()
-
-
-def test_create_not_served_fails_with_invite_instruction():
-    from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixNotFoundError
-    with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_users.AnsibleModule") as mock_mod:
-        with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_users.Connection") as mock_conn_cls:
-            with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_users.PercepxionClient") as mock_cls2:
-                inst = MagicMock()
-                inst.search_users.return_value = EXISTING_USERS
-                inst.create_user.side_effect = AnsibleLantronixNotFoundError("Not Found")
-                mock_cls2.return_value = inst
-                mock_conn_cls.return_value.get_option.side_effect = {"host": "api.percepxion.ai", "validate_certs": False}.get
-                mm = MagicMock()
-                mm.params = _params(username="newbie", state="present")
-                mm.check_mode = False
-                mm.exit_json.side_effect = SystemExit
-                mm.fail_json.side_effect = SystemExit
-                mock_mod.return_value = mm
-                try:
-                    percepxion_users.main()
-                except SystemExit:
-                    pass
-    assert "Invite 'newbie'" in mm.fail_json.call_args[1]["msg"]
+def test_a_change_needs_a_user():
+    r = run(percepxion_users, {"state": "suspended"}, {})
+    assert r["failed"] and "username" in r["msg"]

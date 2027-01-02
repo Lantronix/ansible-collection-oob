@@ -11,8 +11,8 @@ version_added: "1.0.0"
 author:
   - Lantronix Product Team (@lantronix)
 description:
-  - Returns device audit logs, user audit logs, or device access log download
-    links from Percepxion. Read-only; always C(changed=False).
+  - Returns the device audit log, the user audit log, or the access log of one
+    device from Percepxion. Read-only; always C(changed=False).
 options:
   log_type:
     description:
@@ -26,19 +26,19 @@ options:
     description: Device ID for access log download. Required when C(log_type=access).
     type: str
   start_time:
-    description: ISO 8601 start timestamp for filtering device audit logs.
+    description: Only entries from this ISO 8601 time on. Used when O(log_type) is C(device) or C(user).
     type: str
   end_time:
-    description: ISO 8601 end timestamp for filtering device audit logs.
+    description: Only entries up to this ISO 8601 time. Used when O(log_type) is C(device) or C(user).
     type: str
   limit:
-    description: Maximum number of log entries to return.
+    description: Maximum number of log entries to return, newest first.
     type: int
     default: 100
   project_tag:
     description:
-      - Percepxion project tag to scope all operations.
-      - Overrides the C(percepxion_project_tag) inventory variable when set.
+      - Not used. Percepxion takes the project from the account you sign in with.
+      - Accepted so that playbooks that set it keep working.
     type: str
   tenant_id:
     description:
@@ -79,10 +79,16 @@ log_content:
   type: str
 """
 
+import datetime
+import re
+
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.connection import Connection
 from ansible_collections.lantronix.oob.plugins.module_utils.percepxion_client import PercepxionClient
 from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
+
+# Percepxion refuses to page further than this.
+USER_LOG_MAX = 10000
 
 
 def _make_client(connection, module):
@@ -94,8 +100,35 @@ def _make_client(connection, module):
         csrf_token=connection.get_csrf_token(),
         project_tag=project_tag,
         tenant_id=tenant_id,
-        verify_ssl=connection.get_option("validate_certs"),
+        verify_ssl=connection.get_verify(),
+        renew=connection.renew_token,
     )
+
+
+def _when(text, option=None):
+    """An ISO 8601 time as a UTC datetime. A time without a zone counts as UTC."""
+    match = re.match(r"^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(?::(\d\d))?(?:\.\d+)?)?\s*(Z|[+-]\d\d:?\d\d)?$", text or "")
+    if not match:
+        raise ValueError("{0} is not an ISO 8601 time: {1!r}".format(option or "timestamp", text))
+    day, minute, second, zone = match.groups()
+    when = datetime.datetime.strptime("{0} {1}:{2}".format(day, minute or "00:00", second or "00"), "%Y-%m-%d %H:%M:%S")
+    if zone and zone != "Z":
+        digits = zone[1:].replace(":", "")
+        offset = datetime.timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
+        when = when - offset if zone[0] == "+" else when + offset
+    return when
+
+
+def _user_entries(module, client, start, end, limit):
+    """User audit entries of the time window, newest first. The API can neither filter nor sort them by time."""
+    entries = client.search_user_audit_logs(USER_LOG_MAX)
+    if len(entries) >= USER_LOG_MAX:
+        module.warn("The user audit log has more than {0} entries. Percepxion returned the first {0}, in no particular order, "
+                    "so entries may be missing.".format(USER_LOG_MAX))
+    dated = [(_when(entry.get("timestamp")), entry) for entry in entries]
+    dated = [item for item in dated if not (start and item[0] < start) and not (end and item[0] > end)]
+    dated.sort(key=lambda item: item[0], reverse=True)
+    return [entry for dummy, entry in dated[:limit]]
 
 
 def main():
@@ -113,37 +146,34 @@ def main():
         supports_check_mode=True,
     )
 
+    log_type = module.params["log_type"]
+    limit = module.params["limit"]
+    if limit < 1:
+        module.fail_json(msg="limit must be 1 or more")
+
+    window = {}
+    for option in ("start_time", "end_time"):
+        try:
+            window[option] = _when(module.params[option], option) if module.params[option] else None
+        except ValueError as exc:
+            module.fail_json(msg=str(exc))
+
     connection = Connection(module._socket_path)
     client = _make_client(connection, module)
 
-    log_type = module.params["log_type"]
-    limit = module.params["limit"]
-
-    if log_type == "device":
-        try:
-            result = client.search_audit_logs(
-                start_time=module.params.get("start_time"),
-                end_time=module.params.get("end_time"),
-                limit=limit,
-            )
-        except AnsibleLantronixError as exc:
-            module.fail_json(msg=str(exc))
-        module.exit_json(changed=False, audit_logs=result.get("audit", []))
-        return
-
-    if log_type == "user":
-        try:
-            result = client.search_user_audit_logs(limit=limit)
-        except AnsibleLantronixError as exc:
-            module.fail_json(msg=str(exc))
-        module.exit_json(changed=False, audit_logs=result.get("audit", []))
-        return
-
     try:
-        log_content = client.download_device_log(module.params["device_id"], log_level="info")
-    except AnsibleLantronixError as exc:
+        if log_type == "access":
+            module.exit_json(changed=False, log_content=client.download_device_log(module.params["device_id"]) or "")
+            return
+        if log_type == "device":
+            dates = dict((key, when.strftime("%Y-%m-%dT%H:%M:%SZ") if when else None) for key, when in window.items())
+            entries = client.search_audit_logs(limit=limit, **dates)
+        else:
+            entries = _user_entries(module, client, window["start_time"], window["end_time"], limit)
+    except (AnsibleLantronixError, ValueError) as exc:
         module.fail_json(msg=str(exc))
-    module.exit_json(changed=False, log_content=log_content or "")
+        return
+    module.exit_json(changed=False, audit_logs=entries)
 
 
 if __name__ == "__main__":

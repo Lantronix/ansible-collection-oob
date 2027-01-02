@@ -1,6 +1,10 @@
 # oob_fleet_inventory
 
-Queries Percepxion for all managed devices and writes a dynamic Ansible inventory file.
+Queries Percepxion for all managed devices and writes an Ansible inventory file.
+
+For an inventory that is always current, use the `lantronix.oob.percepxion` inventory plugin. Use this role when you need a file.
+
+The file holds only devices whose name consists of letters, digits, dots, dashes and underscores. The role reports how many it left out.
 
 ## Requirements
 
@@ -11,14 +15,14 @@ Queries Percepxion for all managed devices and writes a dynamic Ansible inventor
 
 | Variable | Default | Description |
 |---|---|---|
-| `oob_fleet_inventory_output_path` | `/tmp/oob-inventory.yml` | Path to write the generated inventory file |
+| `oob_fleet_inventory_output_path` | `oob-inventory.yml` next to the playbook | Path to write the generated inventory file. Only its owner can read it |
 | `oob_fleet_inventory_search_string` | `""` | Optional device name filter |
 | `oob_fleet_inventory_limit` | `500` | Maximum devices to fetch |
 
 ## Example Playbook
 
 ```yaml
-- hosts: percepxion
+- hosts: percepxion_platform
   gather_facts: false
   roles:
     - role: lantronix.oob.oob_fleet_inventory

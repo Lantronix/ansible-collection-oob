@@ -1,71 +1,74 @@
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
-from unittest.mock import patch, MagicMock
 from ansible_collections.lantronix.oob.plugins.modules import percepxion_firmware
+from ansible_collections.lantronix.oob.tests.unit.plugins.modules.percepxion_api import OP, OP2, run
 
-MOCK_LOGS = {
-    "job_logs": [
-        {"device_id": "dev-001", "device_name": "slc9k-01", "firmware_version": "9.7.0.0R8", "status": "success"},
-        {"device_id": "dev-002", "device_name": "slc9k-02", "firmware_version": "9.6.0.0R5", "status": "success"},
-    ]
-}
-
-
-def run_module(params, check_mode=False):
-    with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_firmware.AnsibleModule") as mock_mod:
-        with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_firmware.Connection") as mock_conn_cls:
-            with patch("ansible_collections.lantronix.oob.plugins.modules.percepxion_firmware.PercepxionClient") as mock_cls:
-                instance = MagicMock()
-                instance.search_job_logs.return_value = MOCK_LOGS
-                instance.create_job_group.return_value = {"job_group_id": "jg-001"}
-                mock_cls.return_value = instance
-
-                mock_conn = MagicMock()
-                mock_conn.get_token.return_value = "test-token"
-                mock_conn.get_csrf_token.return_value = "test-csrf"
-                _conn_opts = {"host": "api.consoleflow.com", "validate_certs": False}
-                mock_conn.get_option.side_effect = _conn_opts.get
-                mock_conn_cls.return_value = mock_conn
-
-                m = MagicMock()
-                m.params = params
-                m.check_mode = check_mode
-                m._socket_path = "/tmp/fake-socket"
-                mock_mod.return_value = m
-
-                percepxion_firmware.main()
-                return m, instance, mock_cls
+UPDATE = "/v3/content/update"
+GROUP = {"id": "g-1", "name": "slc9000", "query_string": "model:slc9"}
+WANTED = "9.8.0.0R19"
+FILE = {"id": "c-1", "name": "slc9000-R19", "version": WANTED, "type": "firmware", "opcode": "download",
+        "description": "", "enable": False, "smart_group": []}
 
 
-def test_check_returns_compliance_unchanged():
-    m, client, mock_cls = run_module({"smart_group_id": "grp-001", "firmware_version": "9.7.0.0R8", "state": "check"})
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is False
-    assert "compliant_devices" in kwargs
-    assert "non_compliant_devices" in kwargs
-    client.create_job_group.assert_not_called()
+def device(device_id, version):
+    return {"device_id": device_id, "device_name": "slc", "serial_num": "1", "attributes": {"firmware_ver": version} if version else {}}
 
 
-def test_update_creates_job_group():
-    m, client, mock_cls = run_module({"smart_group_id": "grp-001", "firmware_version": "9.8.0.0R1", "state": "update"})
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.create_job_group.assert_called_once()
+def answers(*versions, **kwargs):
+    ids = (OP, OP2, "00204A0000000000000000000002EXMP")
+    return {
+        "/v3/device/smartgroup/search": {"search_result": [kwargs.get("group", GROUP)]},
+        "/v3/device/search": {"search_results": [device(ids[n], v) for n, v in enumerate(versions)]},
+        "/v3/content/search": {"result": kwargs.get("files", [FILE])},
+    }
 
 
-def test_check_mode_blocks_update():
-    m, client, mock_cls = run_module(
-        {"smart_group_id": "grp-001", "firmware_version": "9.8.0.0R1", "state": "update"},
-        check_mode=True,
-    )
-    kwargs = m.exit_json.call_args[1]
-    assert kwargs["changed"] is True
-    client.create_job_group.assert_not_called()
+def go(state, api, **kwargs):
+    options = dict({"smart_group_id": "g-1", "firmware_version": WANTED, "state": state}, **kwargs.pop("options", {}))
+    return run(percepxion_firmware, options, api, **kwargs)
 
 
-def test_percepxion_firmware_passes_validate_certs_to_client():
-    m, _instance, mock_cls = run_module({"smart_group_id": "grp-001", "firmware_version": "9.7.0.0R8", "state": "check"})
-    call_kwargs = mock_cls.call_args[1]
-    assert "verify_ssl" in call_kwargs
-    assert call_kwargs["verify_ssl"] is False
+def test_check_sorts_devices_by_the_version_they_report():
+    r = go("check", answers(WANTED, "9.7.0.2R1", None))
+    assert r["changed"] is False and not r.writes
+    assert [len(r[k]) for k in ("compliant_devices", "non_compliant_devices", "unknown_devices")] == [1, 1, 1]
+    assert r["non_compliant_devices"][0]["firmware_version"] == "9.7.0.2R1"
+    assert r.sent("/v3/device/search")[0]["search_string"] == "model:slc9"
+
+
+def test_update_assigns_the_file_to_the_group():
+    r = go("update", answers("9.7.0.2R1"))
+    assert r["changed"] is True and r["content_id"] == "c-1"
+    body = r.sent(UPDATE)[0]
+    assert body["id"] == "c-1" and body["smart_group_id"] == ["g-1"] and body["enable"] is True
+
+
+def test_update_when_every_device_has_it():
+    r = go("update", answers(WANTED))
+    assert r["changed"] is False and not r.writes
+
+
+def test_update_refuses_a_downgrade():
+    r = go("update", answers("9.9.0.0R1"))
+    assert r["failed"] and not r.writes
+
+
+def test_update_refuses_a_device_that_reports_no_version():
+    r = go("update", answers("9.7.0.2R1", None))
+    assert r["failed"] and "no version reported" in r["msg"] and not r.writes
+
+
+def test_update_needs_exactly_one_file():
+    assert go("update", answers("9.7.0.2R1", files=[]))["failed"]
+    assert go("update", answers("9.7.0.2R1", files=[FILE, dict(FILE, id="c-2")]))["failed"]
+
+
+def test_unknown_group_and_group_without_a_query():
+    assert go("check", answers(WANTED, group=dict(GROUP, id="other")))["failed"]
+    assert go("check", answers(WANTED, group=dict(GROUP, query_string="")))["failed"]
+
+
+def test_check_mode():
+    r = go("update", answers("9.7.0.2R1"), check_mode=True)
+    assert r["changed"] is True and not r.writes

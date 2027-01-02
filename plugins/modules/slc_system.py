@@ -21,10 +21,11 @@ notes:
     Do not combine reboot with other tasks in the same play without a C(wait_for) step.
 options:
   hostname:
-    description: Hostname to set on the device. Omit to leave unchanged.
+    description: Hostname to set on the device. Omit to leave unchanged. It can't be empty.
     type: str
   description:
-    description: Device description. Omit to leave unchanged.
+    description:
+      - Site tag of the device, up to 25 characters. Omit to leave unchanged. An empty value clears it.
     type: str
   reboot:
     description: When C(true), reboot the device after any identity changes. Always reported as changed.
@@ -71,7 +72,7 @@ rebooted:
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.connection import Connection
-from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import SLC9Client
+from ansible_collections.lantronix.oob.plugins.module_utils.slc9_client import SITE_TAG_MAX, SLC9Client
 from ansible_collections.lantronix.oob.plugins.module_utils.common import AnsibleLantronixError
 
 
@@ -86,8 +87,15 @@ def main():
         supports_check_mode=True,
     )
 
+    if module.params["hostname"] is not None and not module.params["hostname"].strip():
+        module.fail_json(msg="hostname can't be empty. Omit it to keep the current hostname.")
+    if len(module.params["description"] or "") > SITE_TAG_MAX:
+        module.fail_json(msg="description can have at most {0} characters; '{1}' has {2}.".format(
+            SITE_TAG_MAX, module.params["description"], len(module.params["description"])))
+
     connection = Connection(module._socket_path)
-    client = SLC9Client(host=connection.get_option("host"), token=connection.get_token(), verify_ssl=connection.get_option("validate_certs"))
+    client = SLC9Client(host=connection.get_option("host"), token=connection.get_token(),
+                        verify_ssl=connection.get_verify(), renew=connection.renew_token)
 
     try:
         current = client.get_system_identity()

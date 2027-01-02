@@ -200,6 +200,7 @@ class InventoryModule(BaseInventoryPlugin, Constructable, Cacheable):
                 "https://{0}/api{1}".format(self.get_option("api_host"), path),
                 data=json.dumps(body), headers=all_headers, method="POST",
                 validate_certs=self.get_option("validate_certs"), timeout=self.get_option("timeout"),
+                follow_redirects="none",
             )
             return json.loads(resp.read() or b"{}")
         except Exception as exc:

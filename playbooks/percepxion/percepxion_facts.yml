@@ -36,5 +36,5 @@
     - name: Show device count summary
       ansible.builtin.debug:
         msg: >-
-          Percepxion tenant: {{ result.percepxion_facts.device_count | default(0) }} device(s) registered
-          {{ ('in project ' + project_tag) if project_tag | length > 0 else '(all projects)' }}
+          Percepxion tenant: {{ result.percepxion_facts.total_devices | default(0) }} device(s) registered
+          {{ ('in project ' + project_tag) if project_tag | length > 0 else '(every device the account can see)' }}

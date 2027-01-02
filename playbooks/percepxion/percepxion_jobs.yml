@@ -1,21 +1,23 @@
 ---
-# percepxion_jobs, Manage scheduled job groups on Percepxion
+# percepxion_jobs, Send a CLI command to devices as a Percepxion job, and manage jobs
 #
 # What this does:
-#   state=present  Create or enable/disable an existing job group.
-#   state=absent   Delete a job group.
-#   state=query    Return job logs for a named group. Read-only; changed=false.
+#   state=present  Create a job that sends a CLI command, or turn a job on or off.
+#   state=absent   Delete a job.
+#   state=query    Return how far a job is on each device. Read-only; changed=false.
 #
-# Job types: Contact your Percepxion administrator for valid job_type values.
-# Common types created automatically by percepxion_firmware (update jobs).
-#
-# Run (query job logs):
+# Run (query a job):
 #   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_jobs.yml \
-#     -e "operation=query job_name=firmware-update-fleet-q1"
+#     -e "operation=query job_name=sysconfig-2027-01"
+#
+# Run (create a job):
+#   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_jobs.yml \
+#     -e '{"operation": "create", "job_name": "sysconfig-2027-01",
+#          "job_command": "show sysconfig", "device_ids": ["<device ID>"]}'
 #
 # Run (disable a job):
 #   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_jobs.yml \
-#     -e "operation=disable job_name=nightly-backup"
+#     -e "operation=disable job_name=sysconfig-2027-01"
 #
 # Run (delete a job):
 #   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_jobs.yml \
@@ -32,8 +34,9 @@
     # Job group name.
     job_name: ""
 
-    # Job type. Required when action=create and the job group does not yet exist.
-    job_type: ""
+    # CLI command and Percepxion device IDs. Required when operation=create.
+    job_command: ""
+    device_ids: []
 
     # Project scope.
     project_tag: ""
@@ -47,7 +50,7 @@
           - job_name | length > 0
         fail_msg: "job_name is required."
 
-    - name: Query job logs for "{{ job_name }}"
+    - name: Query job "{{ job_name }}"
       lantronix.oob.percepxion_jobs:
         name: "{{ job_name }}"
         state: query
@@ -56,7 +59,7 @@
       register: query_result
       when: operation == "query"
 
-    - name: Display job logs
+    - name: Display the job and its state on each device
       ansible.builtin.debug:
         var: query_result
       when: operation == "query"
@@ -64,7 +67,8 @@
     - name: Create job group "{{ job_name }}"
       lantronix.oob.percepxion_jobs:
         name: "{{ job_name }}"
-        job_type: "{{ job_type }}"
+        command: "{{ job_command }}"
+        device_ids: "{{ device_ids }}"
         enabled: true
         state: present
         project_tag: "{{ project_tag | default(omit) }}"
@@ -108,5 +112,5 @@
 
     - name: Show result
       ansible.builtin.debug:
-        msg: "{{ vars[operation + '_result'] | default({}) }}"
-      when: operation != "query"
+        msg: "{{ {'enable': enable_result, 'disable': disable_result, 'delete': delete_result}[operation] }}"
+      when: operation in ['enable', 'disable', 'delete']

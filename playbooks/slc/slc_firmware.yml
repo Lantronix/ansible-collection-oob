@@ -58,9 +58,9 @@
       ansible.builtin.debug:
         msg: >-
           {{ inventory_hostname }}:
-          active={{ firmware_info.current_firmware_version | default('unknown') }},
-          alternate={{ firmware_info.alternate_firmware_version | default('unknown') }},
-          update_status={{ firmware_info.update_status | default('none') }}
+          active={{ firmware_info.firmware.current_firmware_version | default('unknown') }},
+          alternate={{ firmware_info.firmware.alternate_firmware_version | default('unknown') }},
+          update_status={{ firmware_info.firmware.update_status | default('none') }}
 
     # --- Trigger firmware update ---
     # Uncomment the block below or pass -e run_update=true at the command line.

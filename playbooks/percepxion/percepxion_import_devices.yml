@@ -1,61 +1,65 @@
 ---
-# percepxion_import_devices, Register and assign devices to Percepxion
+# percepxion_import_devices, Import devices into Percepxion
 #
 # What this does:
-#   Registers one or more devices in Percepxion using POST /v1/device/register,
-#   then assigns them to a project. Checks whether each device is already
-#   registered (by device_id / serial number) before calling register, skips
-#   already-registered devices (idempotent).
+#   Imports one or more devices into your Percepxion project, and skips the ones
+#   that are already there, so it's safe to run again.
 #
 # Required per device (matches the "Import Lantronix Device" screen in Percepxion):
-#   device_id    The serial number printed on the device label. This is what
-#                Percepxion calls the Serial Number in the UI.
-#   device_key   The unique 32-character Device ID. This is what Percepxion
-#                calls the Device ID in the UI. Older SLC devices without a
+#   serial_num   The serial number printed on the device label.
+#   device_id    The unique 32-character Device ID. Older SLC devices without a
 #                Device ID must be provisioned with LPM before import.
 #   device_name  A user-defined name for the device (e.g. "slc-dc1-rack3").
 #
 # Optional per device:
 #   device_description  Free-text description (e.g. location, purpose).
 #
-# Where to find device_id and device_key:
+# Where to find serial_num and device_id:
+#   - SLC CLI: show px (S/N and Device ID)
 #   - Physical label on the SLC chassis
 #   - Lantronix Provisioning Manager (LPM) utility
-#   - SLC web manager or CLI (show system identity)
 #
 # Run:
 #   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_import_devices.yml
 #
-# Override project at runtime:
+# Sign in with a Project Admin account. Percepxion takes the project from the
+# account, and accepts only the serial number and Device ID of an actual unit.
+#
+# Add the devices to an organization of the project as well. Do this for an SLC: it
+# sends no telemetry without an organization, and can miss it when you add it to one later.
 #   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_import_devices.yml \
-#     -e "target_project=datacenter-east"
+#     -e "tenant_id=<organization ID>"
 
-- name: Register and assign devices to Percepxion
+# Percepxion collects no telemetry from a new device. To turn it on, which waits up to
+# 10 minutes for the devices to connect:
+#   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_import_devices.yml \
+#     -e "tenant_id=<organization ID>" -e enable_telemetry=true
+
+- name: Import devices into Percepxion
   hosts: percepxion_platform
   gather_facts: false
 
   vars:
-    # Project to assign newly registered devices to.
-    # Leave empty to register without project assignment.
-    target_project: "my-project"
-
-    # Tenant ID for Project Admin operations.
+    # ID of the organization to add the devices to. Leave empty for the project only.
     tenant_id: ""
 
-    # List of devices to register.
-    # Each entry requires device_id (serial number), device_key (32-char Device ID),
-    # and device_name. device_description is optional.
+    # Turn on all telemetry when a device connects. Port states and event rules need it.
+    enable_telemetry: false
+
+    # List of devices to import.
+    # Each entry requires serial_num, device_id (the 32-character Device ID) and
+    # device_name. device_description is optional.
     devices:
-      - device_id: "SN123456"
-        device_key: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
+      - serial_num: "SN123456"
+        device_id: "00204A0000000000000000000000EXMP"
         device_name: "slc-datacenter-01"
         device_description: "SLC9016, DC East, rack 3"
-      - device_id: "SN789012"
-        device_key: "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5"
+      - serial_num: "SN789012"
+        device_id: "00204A0000000000000000000001EXMP"
         device_name: "slc-datacenter-02"
       # Add additional devices here:
-      # - device_id: "SN000099"
-      #   device_key: "c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6"
+      # - serial_num: "SN000099"
+      #   device_id: "00204A0000000000000000000002EXMP"
       #   device_name: "slc-branch-office-01"
       #   device_description: "SLC9032, branch office Seattle"
 
@@ -67,22 +71,22 @@
           - devices | length > 0
         fail_msg: "At least one device entry is required in the devices list."
 
-    - name: Register and assign devices to Percepxion ({{ devices | length }})
+    - name: Import devices into Percepxion ({{ devices | length }})
       lantronix.oob.percepxion_import_devices:
         devices: "{{ devices }}"
-        project_tag: "{{ target_project | default(omit) }}"
         state: present
         tenant_id: "{{ tenant_id | default(omit) }}"
+        telemetry: "{{ enable_telemetry | bool }}"
       register: import_result
 
     - name: Display import result
       ansible.builtin.debug:
         var: import_result
 
-    - name: Show registration summary
+    - name: Show import summary
       ansible.builtin.debug:
         msg: >-
           Import complete:
-          {{ import_result.registered | default([]) | length }} registered,
-          {{ import_result.skipped | default([]) | length }} already existed (skipped).
-          {{ ('Assigned to project: ' + target_project) if target_project | length > 0 else 'No project assignment.' }}
+          {{ import_result.registered | default([]) | length }} imported,
+          {{ import_result.unchanged | default([]) | length }} already there,
+          telemetry turned on for {{ import_result.telemetry_enabled | default([]) | length }}.

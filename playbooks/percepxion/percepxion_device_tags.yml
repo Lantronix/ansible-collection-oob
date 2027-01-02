@@ -97,6 +97,4 @@
 
     - name: Show result
       ansible.builtin.debug:
-        msg: >-
-          {{ create_result | default(assign_result) | default(unassign_result)
-             | default(delete_result) | default(tag_list) | default({}) }}
+        msg: "{{ {'create': create_result, 'assign': assign_result, 'unassign': unassign_result, 'delete': delete_result, 'list': tag_list}[operation] }}"

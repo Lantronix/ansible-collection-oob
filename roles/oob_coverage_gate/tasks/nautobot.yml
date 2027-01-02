@@ -4,6 +4,7 @@
     url: "{{ _oob_coverage_gate_base }}/api/extras/jobs/?limit=1000"
     headers: "{{ _oob_coverage_gate_headers }}"
     validate_certs: "{{ oob_coverage_gate_validate_certs }}"
+    follow_redirects: none
   register: _oob_coverage_gate_jobs
   check_mode: false
   failed_when: false
@@ -37,6 +38,7 @@
       data: "{{ _oob_coverage_gate_data }}"
     status_code: [200, 201]
     validate_certs: "{{ oob_coverage_gate_validate_certs }}"
+    follow_redirects: none
   register: _oob_coverage_gate_start
   changed_when: false
   check_mode: false
@@ -58,6 +60,7 @@
     url: "{{ _oob_coverage_gate_base }}/api/extras/job-results/{{ _oob_coverage_gate_start.json.job_result.id }}/"
     headers: "{{ _oob_coverage_gate_headers }}"
     validate_certs: "{{ oob_coverage_gate_validate_certs }}"
+    follow_redirects: none
   register: _oob_coverage_gate_job
   until: >-
     (_oob_coverage_gate_job.json.status.value | default(_oob_coverage_gate_job.json.status | default('')))

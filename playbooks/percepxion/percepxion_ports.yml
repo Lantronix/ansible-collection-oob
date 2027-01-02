@@ -1,0 +1,55 @@
+---
+# percepxion_ports, Find held console ports across the fleet
+#
+# What this does:
+#   Lists every console port that serial discovery holds in Quarantine (the
+#   device on it changed) or Error (discovery failed), with the SLC it's on.
+#   Read-only; always changed=false.
+#
+# Requires Percepxion 6.13 or later, and SLC9000 firmware 9.8.0.0 or later on
+# the devices.
+#
+# Run (report):
+#   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_ports.yml
+#
+# Run (fail when a port is held, for a check before a change window):
+#   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_ports.yml \
+#     -e "fail_on_held=true"
+
+- name: Find held console ports
+  hosts: percepxion_platform
+  gather_facts: false
+
+  vars:
+    fail_on_held: false
+
+    # Organization of a Project Admin account. Empty uses percepxion_tenant_id, if set.
+    tenant_id: ""
+
+  tasks:
+
+    - name: Look for held ports
+      lantronix.oob.percepxion_ports:
+        held_only: true
+        tenant_id: "{{ tenant_id | default(omit, true) }}"
+      register: held
+
+    - name: Show each held port
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.device_name }} port {{ item.port_number }} ({{ item.port_name }}): {{ item.state }},
+          {{ item.event | default('no event text', true) }}, last seen {{ item.last_seen_time }}
+      loop: "{{ held.ports }}"
+      loop_control:
+        label: "{{ item.device_name }}/{{ item.port_number }}"
+
+    - name: Show the total
+      ansible.builtin.debug:
+        msg: "{{ held.ports | length }} of {{ held.ports_searched }} ports wait for a review"
+
+    - name: Fail when a port is held
+      ansible.builtin.assert:
+        that: held.ports | length == 0
+        fail_msg: "{{ held.ports | length }} ports wait for a review"
+        quiet: true
+      when: fail_on_held | bool

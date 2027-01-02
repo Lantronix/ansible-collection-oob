@@ -1,0 +1,76 @@
+---
+# slc_settings, Enforce AAA, SNMPv3, syslog, SSH and port settings on SLC9000
+#
+# What this does:
+#   Compares the settings below with the ones on each device and saves only the
+#   ones that differ. Settings that aren't listed stay as they are.
+#
+# To see which settings a group has, and what they accept:
+#   ansible-playbook -i inventory.yml playbooks/slc/slc_settings.yml \
+#     -e '{"show_groups": ["servssh", "tacacs"]}'
+#
+# Put your settings in group_vars/slc_devices.yml, and the secrets in a file
+# encrypted with ansible-vault:
+#
+#   slc_settings:
+#     tacacs: {enabled: true, server1: 192.0.2.10, encrypt: true}
+#     servlog: {syslogserver1: 192.0.2.20, authentication: Info}
+#     servssh: {legacyalgos: false, minutes: 15}
+#     snmp: {enableagent: true, enablev1: false, enablev2: false, enablev3: true}
+#   slc_secrets:
+#     tacacs: {secret: "{{ vault_tacacs_secret }}"}
+#   slc_port_settings:
+#     dpgen: {discovery: true}
+#     dplog: {locallogging: true}
+#   slc_ports: [1, 2, 3, 4]
+#
+# Remote authentication can lock you out. Keep a working local account until you
+# have signed in with a remote one.
+#
+# Run (add --check to see the differences first):
+#   ansible-playbook -i inventory.yml playbooks/slc/slc_settings.yml
+
+- name: Enforce settings on SLC9000
+  hosts: slc_devices
+  gather_facts: false
+
+  tasks:
+
+    - name: Read the settings groups
+      lantronix.oob.slc_settings:
+        groups: "{{ show_groups }}"
+      register: current
+      when: show_groups | default([]) | length > 0
+
+    - name: Show the settings groups
+      ansible.builtin.debug:
+        var: current.settings
+      when: show_groups | default([]) | length > 0
+
+    - name: Enforce the device settings
+      lantronix.oob.slc_settings:
+        settings: "{{ slc_settings | default({}) }}"
+        secrets: "{{ slc_secrets | default({}) }}"
+      register: device_result
+      when:
+        - show_groups | default([]) | length == 0
+        - slc_settings | default({}) | length > 0 or slc_secrets | default({}) | length > 0
+
+    - name: Show what changed on the device
+      ansible.builtin.debug:
+        var: device_result.changes
+      when: device_result.changes | default([]) | length > 0
+
+    - name: Enforce the port settings
+      lantronix.oob.slc_settings:
+        settings: "{{ slc_port_settings }}"
+        ports: "{{ slc_ports }}"
+      register: port_result
+      when:
+        - show_groups | default([]) | length == 0
+        - slc_port_settings | default({}) | length > 0
+
+    - name: Show what changed on the ports
+      ansible.builtin.debug:
+        var: port_result.changes
+      when: port_result.changes | default([]) | length > 0

@@ -12,14 +12,14 @@ author:
   - Lantronix Product Team (@lantronix)
 description:
   - Returns device count and summary information for the connected Percepxion tenant.
-  - Scoped to the project defined by C(percepxion_project_tag) inventory variable when set.
+  - Limited to the project in C(percepxion_project_tag) when that is set in inventory.
 notes:
   - Requires C(ansible_network_os=lantronix.oob.percepxion) and
     C(ansible_connection=ansible.netcommon.httpapi).
 options:
   project_tag:
     description:
-      - Percepxion project tag to scope all operations.
+      - Only devices of this project. The value is the C(project_tag) that Percepxion returns for a device.
       - Overrides the C(percepxion_project_tag) inventory variable when set.
     type: str
   tenant_id:
@@ -76,11 +76,12 @@ def main():
     client = PercepxionClient(
         host=host, token=token, csrf_token=csrf,
         project_tag=project_tag, tenant_id=tenant_id,
-        verify_ssl=connection.get_option("validate_certs"),
+        verify_ssl=connection.get_verify(),
+        renew=connection.renew_token,
     )
 
     try:
-        search_result = client.search_devices(limit=1)
+        search_result = client.search_devices(search_string=client.scoped_search(), limit=1)
     except AnsibleLantronixError as exc:
         module.fail_json(msg=str(exc))
         return

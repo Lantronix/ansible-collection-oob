@@ -8,14 +8,14 @@
 #   Optionally reboots the device (reboot is always changed=true).
 #
 # Reboot note:
-#   The device goes offline for 1-2 minutes after a reboot task. Do not
-#   chain other tasks in the same play after reboot=true without a
-#   wait_for_connection step to confirm the device is back.
+#   The device goes offline for a few minutes after a reboot task. This
+#   playbook waits until its REST API answers again.
 #
 # Run (set identity only):
-#   ansible-playbook -i inventory.yml playbooks/slc/slc_system.yml
+#   ansible-playbook -i inventory.yml playbooks/slc/slc_system.yml \
+#     -e "device_hostname=slc9k-dc1-rack3" -e "device_description='DC1 rack 3'"
 #
-# Run (set identity and reboot):
+# Run (reboot):
 #   ansible-playbook -i inventory.yml playbooks/slc/slc_system.yml \
 #     -e "reboot_device=true"
 
@@ -25,10 +25,11 @@
 
   vars:
     # Set the hostname. Leave empty ("") to leave the current hostname unchanged.
-    device_hostname: "slc9k-dc1-rack3"
+    device_hostname: ""
 
-    # Human-readable description stored on the device.
-    device_description: "Data Center 1, Rack 3, OOB console server"
+    # Site tag stored on the device, up to 25 characters. Leave empty ("") to
+    # leave the current one unchanged.
+    device_description: ""
 
     # Set true to reboot after applying identity changes.
     # Confirm you have OOB access before setting this to true.
@@ -38,8 +39,8 @@
 
     - name: Set hostname and description
       lantronix.oob.slc_system:
-        hostname: "{{ device_hostname }}"
-        description: "{{ device_description }}"
+        hostname: "{{ device_hostname | default(omit, true) }}"
+        description: "{{ device_description | default(omit, true) }}"
         state: present
       register: identity_result
       when: device_hostname | length > 0 or device_description | length > 0
@@ -47,7 +48,7 @@
     - name: Show identity change result
       ansible.builtin.debug:
         var: identity_result
-      when: identity_result is defined
+      when: identity_result is not skipped
 
     # Reboot is a separate, explicit action. Always prompt before enabling.
     - name: Reboot device
@@ -56,18 +57,20 @@
       when: reboot_device | bool
       register: reboot_result
 
-    - name: Wait for device to come back online after reboot
-      ansible.builtin.wait_for_connection:
-        delay: 30          # Wait 30s before first check
-        timeout: 180       # Give the device 3 minutes to boot
-      when: reboot_device | bool
+    - name: Give the device time to go down
+      ansible.builtin.pause:
+        seconds: 60
+      when: reboot_device | bool and not ansible_check_mode
 
-    - name: Confirm device is responding
+    - name: Wait until the device answers again
       lantronix.oob.slc_facts:
       when: reboot_device | bool
       register: post_reboot_facts
+      until: post_reboot_facts is not failed
+      retries: 20
+      delay: 15
 
     - name: Show post-reboot hostname
       ansible.builtin.debug:
         msg: "Device back online: {{ post_reboot_facts.slc_facts.hostname | default('unknown') }}"
-      when: reboot_device | bool and post_reboot_facts is defined
+      when: reboot_device | bool

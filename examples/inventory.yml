@@ -29,7 +29,10 @@ all:
           ansible_network_os: lantronix.oob.slc9
           ansible_connection: ansible.netcommon.httpapi
           ansible_httpapi_use_ssl: true
-          ansible_httpapi_validate_certs: false  # Set true with a valid cert
+          ansible_httpapi_validate_certs: true
+          # For an SLC certificate signed by your own CA, or the SLC's self-signed
+          # certificate saved to a file, name that file here:
+          # ansible_httpapi_ca_path: /etc/ssl/certs/slc-ca.pem
 
         # slc9k-secondary:
         #   ansible_host: 192.0.2.11
@@ -38,12 +41,12 @@ all:
         #   ansible_network_os: lantronix.oob.slc9
         #   ansible_connection: ansible.netcommon.httpapi
         #   ansible_httpapi_use_ssl: true
-        #   ansible_httpapi_validate_certs: false
+        #   ansible_httpapi_validate_certs: true
 
     # -------------------------------------------------------------------------
     # Percepxion Platform
     # A single host entry connects to the Percepxion cloud API.
-    # percepxion_project_tag scopes all operations to a named project.
+    # percepxion_project_tag limits device lists and counts to one project.
     # percepxion_tenant_id is only needed for Project Admin operations.
     # -------------------------------------------------------------------------
     percepxion_platform:
@@ -56,5 +59,5 @@ all:
           ansible_connection: ansible.netcommon.httpapi
           ansible_httpapi_use_ssl: true
           ansible_httpapi_validate_certs: true
-          percepxion_project_tag: "your-project"   # Optional: scopes device operations
+          # percepxion_project_tag: "MYSTQ_PT_<UUID>"  # Optional: limits device lists
           percepxion_tenant_id: ""                  # Optional: Project Admin only

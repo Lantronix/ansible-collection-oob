@@ -50,7 +50,7 @@ Available Modules
    * - :ref:`lantronix.oob.slc_facts <ansible_collections.lantronix.oob.slc_facts_module>`
      - Gather hardware, firmware, and status facts
    * - :ref:`lantronix.oob.slc_users <ansible_collections.lantronix.oob.slc_users_module>`
-     - Read the sysadmin account and set its password
+     - List local users and set the sysadmin password
    * - :ref:`lantronix.oob.slc_network <ansible_collections.lantronix.oob.slc_network_module>`
      - Configure Ethernet interfaces
    * - :ref:`lantronix.oob.slc_system <ansible_collections.lantronix.oob.slc_system_module>`
@@ -58,11 +58,15 @@ Available Modules
    * - :ref:`lantronix.oob.slc_device_ports <ansible_collections.lantronix.oob.slc_device_ports_module>`
      - Query serial console ports, their status and connections
    * - :ref:`lantronix.oob.slc_firmware <ansible_collections.lantronix.oob.slc_firmware_module>`
-     - Check firmware version and trigger upgrades
+     - Check firmware version, trigger upgrades and choose the boot bank
+   * - :ref:`lantronix.oob.slc_settings <ansible_collections.lantronix.oob.slc_settings_module>`
+     - Read and enforce settings such as LDAP, TACACS+, SNMP, syslog and SSH
    * - :ref:`lantronix.oob.slc_config <ansible_collections.lantronix.oob.slc_config_module>`
      - Back up the running configuration and apply batch commands
    * - :ref:`lantronix.oob.slc_managed_devices <ansible_collections.lantronix.oob.slc_managed_devices_module>`
      - Query devices connected via serial ports
+   * - :ref:`lantronix.oob.slc_sessions <ansible_collections.lantronix.oob.slc_sessions_module>`
+     - List web, web terminal and REST API sessions, and end them
    * - :ref:`lantronix.oob.slc_tpm_info <ansible_collections.lantronix.oob.slc_tpm_info_module>`
      - Read security chip (TPM) health. Requires SLC9000 firmware 9.8.0.0 or later
 
