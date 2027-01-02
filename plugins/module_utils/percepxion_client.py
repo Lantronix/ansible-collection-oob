@@ -50,13 +50,13 @@ def takes_changes(device):
 def organization_warning(device):
     """Why a device that was just added may send no telemetry, or None.
 
-    An SLC reads its organization when it signs in to Percepxion. Without one it skips
-    telemetry, and a later assignment doesn't start it.
+    An SLC without an organization sends no telemetry. Percepxion tells it once when that changes,
+    and it misses the message while it reconnects, for up to a minute after an earlier change.
     """
     name = device.get("device_name") or device.get("device_id")
     if not device.get("tenant"):
-        return ("{0} is in the project, but in no organization. An SLC that connects like this sends no telemetry, also after "
-                "it joins an organization, until its Percepxion client restarts. Set tenant_id to add it to one now.".format(name))
+        return ("{0} is in the project, but in no organization, and an SLC sends no telemetry without one. "
+                "Set tenant_id to add it to an organization.".format(name))
     if has_connected(device):
         return ("{0} had connected to Percepxion before it was in the organization, and may send no telemetry. "
                 "If it's an SLC, {1}.".format(name, RESTART_CLIENT))

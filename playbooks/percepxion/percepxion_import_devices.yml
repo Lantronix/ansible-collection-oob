@@ -25,8 +25,8 @@
 # Sign in with a Project Admin account. Percepxion takes the project from the
 # account, and accepts only the serial number and Device ID of an actual unit.
 #
-# Add the devices to an organization of the project as well. Do this for an SLC: one that
-# connects while it's in no organization sends no telemetry until its Percepxion client restarts.
+# Add the devices to an organization of the project as well. Do this for an SLC: it
+# sends no telemetry without an organization, and can miss it when you add it to one later.
 #   ansible-playbook -i inventory.yml playbooks/percepxion/percepxion_import_devices.yml \
 #     -e "tenant_id=<organization ID>"
 

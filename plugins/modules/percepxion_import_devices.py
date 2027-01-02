@@ -19,8 +19,8 @@ description:
 notes:
   - Sign in with a Project Admin account. Percepxion refuses an import by other roles.
   - Percepxion accepts only the serial number and Device ID of an actual Lantronix unit.
-  - Set O(tenant_id) when you import an SLC with a Project Admin account. An SLC that connects to Percepxion while it's
-    in no organization sends no telemetry, also after it joins one, until its Percepxion client restarts.
+  - Set O(tenant_id) when you import an SLC with a Project Admin account. An SLC in no organization sends no
+    telemetry, and it can miss it when you add it to one later. Its Percepxion client then has to restart.
   - Percepxion collects no telemetry from a new device until you turn it on, here with O(telemetry) or later with
     M(lantronix.oob.percepxion_telemetry). Port states and event rules need it.
 options:

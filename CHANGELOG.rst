@@ -46,7 +46,7 @@ Minor Changes
   connect and turns on their telemetry, which Percepxion leaves off for a new device.
   The task fails, and says what to do, when a device doesn't connect. The module also
   warns when a device ends up in no organization, because an SLC then sends no
-  telemetry until its Percepxion client restarts.
+  telemetry.
 - ``lantronix.oob.percepxion_telemetry``: ``state=enabled`` and ``state=disabled``
   choose the telemetry that Percepxion collects from a device, and ``interval`` how
   often.
